@@ -115,6 +115,12 @@ const api: Ns3hApi = {
     remoteList: (sessionId: string, path: string) =>
       ipcRenderer.invoke(IpcChannel.transferRemoteList, sessionId, path),
     localList: (path: string) => ipcRenderer.invoke(IpcChannel.transferLocalList, path),
+    localRename: (path: string, name: string) =>
+      ipcRenderer.invoke(IpcChannel.transferLocalRename, path, name),
+    localDelete: (path: string) => ipcRenderer.invoke(IpcChannel.transferLocalDelete, path),
+    localMkdir: (parent: string, name: string) =>
+      ipcRenderer.invoke(IpcChannel.transferLocalMkdir, parent, name),
+    localOpen: (path: string) => ipcRenderer.invoke(IpcChannel.transferLocalOpen, path),
     download: (sessionId: string, remotePath: string, localDirectory: string) =>
       ipcRenderer.invoke(IpcChannel.transferDownload, sessionId, remotePath, localDirectory),
     upload: (sessionId: string, localPath: string, remoteDirectory: string) =>

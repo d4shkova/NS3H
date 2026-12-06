@@ -24,6 +24,8 @@ import { TransferHub, isTransferConnectionId } from '../files/hub.js';
 import { capabilitiesOf, type FileTransport } from '../files/transport.js';
 import { TransferService, bundleFileName, configFileName } from '../transfer/index.js';
 import { randomBytes } from 'node:crypto';
+import { access, mkdir as makeDirectory, rename as renameFile } from 'node:fs/promises';
+import { dirname as dirnamePath, join as joinPath, resolve as resolvePath } from 'node:path';
 import type { SerialConfig } from '@shared/config.js';
 import type { TelnetTargetInput } from '@shared/types.js';
 import type { FileTargetInput, TransferEvent } from '@shared/transfer.js';
@@ -356,6 +358,15 @@ const NO_SUCH_OPERATION =
  * a separator or a `..` move a file somewhere else on the device entirely. The pane asks
  * for a name; this is where that is made true rather than assumed.
  */
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function requireName(value: unknown): string {
   const name = requireString(value, 'name').trim();
   if (name === '.' || name === '..' || /[\\/]/.test(name) || name.length > 255) {
@@ -660,6 +671,28 @@ export function registerIpc(): void {
   handle(IpcChannel.transferLocalList, (_event, path: unknown) =>
     listLocal(typeof path === 'string' ? path : ''),
   );
+
+  // This computer's side of the pane. Deleting goes to the Trash / Recycle Bin rather
+  // than unlinking, so a mis-click on a local file can be undone from the desktop.
+  handle(IpcChannel.transferLocalRename, async (_event, path: unknown, name: unknown) => {
+    const from = resolvePath(requireString(path, 'path'));
+    const to = joinPath(dirnamePath(from), requireName(name));
+    if (await pathExists(to)) throw new Error(`Something named that already exists here.`);
+    await renameFile(from, to);
+  });
+
+  handle(IpcChannel.transferLocalDelete, async (_event, path: unknown) => {
+    await shell.trashItem(resolvePath(requireString(path, 'path')));
+  });
+
+  handle(IpcChannel.transferLocalMkdir, async (_event, parent: unknown, name: unknown) => {
+    await makeDirectory(joinPath(resolvePath(requireString(parent, 'parent')), requireName(name)));
+  });
+
+  handle(IpcChannel.transferLocalOpen, async (_event, path: unknown) => {
+    const problem = await shell.openPath(resolvePath(requireString(path, 'path')));
+    if (problem) throw new Error(problem);
+  });
 
   handle(IpcChannel.transferChooseDirectory, async (event) => {
     const window = BrowserWindow.fromWebContents(event.sender);

@@ -122,13 +122,54 @@ class TerminalRegistry {
     const reflow = terminal.onResize(() => this.report(sessionId));
 
     // Selecting text copies it, the way a terminal emulator is expected to behave.
-    // Copying on mouseup rather than on every selection change keeps one clipboard
-    // write per gesture instead of one per pixel of drag.
+    //
+    // This used to listen for `mouseup` on the terminal's own element, which missed
+    // copies in three ways: a drag that ended outside the terminal (past its edge, onto
+    // the sidebar, or outside the window) never delivered that mouseup; a selection made
+    // without a drag (double/triple-click, Select All) only copied if a mouseup happened
+    // to follow; and when the window was in the background, the click that brought it
+    // forward could finish before xterm had settled the selection. Now xterm's own
+    // selection-change event drives it, and the copy waits until the mouse button is
+    // released anywhere — so there is still one clipboard write per gesture, not one per
+    // pixel of drag.
+    let buttonDown = false;
+    let lastCopied = '';
     const copySelection = () => {
       const selection = terminal.getSelection();
-      if (selection) void window.ns3h.clipboard.write(selection);
+      if (!selection || selection === lastCopied) return;
+      lastCopied = selection;
+      void window.ns3h.clipboard.write(selection);
     };
-    element.addEventListener('mouseup', copySelection);
+    const onMouseDown = (event: MouseEvent) => {
+      if (event.button === 0) buttonDown = true;
+    };
+    const onMouseUp = () => {
+      if (!buttonDown) return;
+      buttonDown = false;
+      // After xterm's own mouseup handler has finalised the selection.
+      setTimeout(copySelection, 0);
+    };
+    const selectionChange = terminal.onSelectionChange(() => {
+      const selection = terminal.getSelection();
+      // A cleared selection resets the guard, so selecting the same text again later
+      // still copies it — another app may have taken the clipboard in between.
+      if (!selection) {
+        lastCopied = '';
+        return;
+      }
+      if (!buttonDown) copySelection();
+    });
+    element.addEventListener('mousedown', onMouseDown, true);
+    window.addEventListener('mouseup', onMouseUp, true);
+    // A drag released outside the window delivers no mouseup at all; losing focus is the
+    // last chance to copy what was highlighted before the user switches app.
+    const onBlur = () => {
+      if (buttonDown) {
+        buttonDown = false;
+        copySelection();
+      }
+    };
+    window.addEventListener('blur', onBlur);
 
     // Right-click pastes. A paste of more than one line is submitted to the device
     // line by line the moment it arrives, so it is confirmed first unless the user
@@ -166,7 +207,10 @@ class TerminalRegistry {
       dispose: () => {
         typing.dispose();
         reflow.dispose();
-        element.removeEventListener('mouseup', copySelection);
+        selectionChange.dispose();
+        element.removeEventListener('mousedown', onMouseDown, true);
+        window.removeEventListener('mouseup', onMouseUp, true);
+        window.removeEventListener('blur', onBlur);
         element.removeEventListener('contextmenu', onContextMenu);
         offData();
         offNotice();

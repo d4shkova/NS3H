@@ -21,6 +21,10 @@ function createWindow(): BrowserWindow {
       ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 14 } }
       : { frame: false }),
     ...(isMac ? { vibrancy: 'sidebar' as const } : {}),
+    // Lets the first click on a background window reach the page, so a drag that starts
+    // the moment the user comes back from another app selects (and copies) text instead
+    // of only bringing the window forward. macOS only; other platforms already do this.
+    acceptFirstMouse: true,
     webPreferences: {
       preload: join(dirname, '../preload/index.cjs'),
       contextIsolation: true,
