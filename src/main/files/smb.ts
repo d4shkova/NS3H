@@ -160,7 +160,7 @@ export class SmbTransport implements FileTransport {
   ): Promise<string> {
     const info = await stat(localPath);
     if (info.isDirectory()) {
-      throw new Error('Directories cannot be transferred yet — send individual files.');
+      throw new Error('Folders can only be transferred over SFTP — send individual files here.');
     }
     const target = joinShare(remoteDirectory, basename(localPath));
 

@@ -7,7 +7,7 @@ import { DEFAULT_SERIAL, SerialFields } from './SerialFields.js';
 import styles from './ConnectForm.module.css';
 import { SecretInput } from './SecretInput.js';
 
-type AuthMode = 'password' | 'key' | 'prompt';
+type AuthMode = 'password' | 'key' | 'agent' | 'prompt';
 
 const DEFAULT_PORT: Record<Protocol, string> = { ssh: '22', telnet: '23', serial: '' };
 
@@ -74,7 +74,9 @@ export function ConnectForm(): JSX.Element {
           ? { kind: 'key', username: username.trim(), keyPath: keyPath.trim(), passphrase }
           : mode === 'password'
             ? { kind: 'password', username: username.trim(), password }
-            : { kind: 'prompt', username: username.trim() }) satisfies SshAuth);
+            : mode === 'agent'
+              ? { kind: 'agent', username: username.trim() }
+              : { kind: 'prompt', username: username.trim() }) satisfies SshAuth);
 
     try {
       await connect({ name: address.trim(), address: address.trim(), port: portNumber, auth });
@@ -176,8 +178,14 @@ export function ConnectForm(): JSX.Element {
           >
             <option value="password">Password</option>
             <option value="key">SSH key</option>
+            <option value="agent">SSH agent</option>
             <option value="prompt">Ask me at connect time</option>
           </select>
+          {mode === 'agent' && (
+            <p className={styles.hint}>
+              Uses the keys loaded in ssh-agent, or Pageant / the OpenSSH agent on Windows.
+            </p>
+          )}
         </div>
 
         {mode === 'password' && (

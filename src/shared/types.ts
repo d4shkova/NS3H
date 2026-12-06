@@ -5,6 +5,8 @@ export type Protocol = 'ssh' | 'telnet' | 'serial';
 export type SshAuth =
   | { kind: 'password'; username: string; password?: string }
   | { kind: 'key'; username: string; keyPath: string; passphrase?: string }
+  /** Keys held by ssh-agent, Pageant or the Windows OpenSSH agent. */
+  | { kind: 'agent'; username: string }
   /** No stored credential — everything is prompted for inline. */
   | { kind: 'prompt'; username: string };
 
@@ -14,6 +16,11 @@ export interface SshTarget {
   address: string;
   port: number;
   auth: SshAuth;
+  /**
+   * A jump host: this target is reached through an SSH connection to that one, the way
+   * `ssh -J` does it. The jump host may itself have one.
+   */
+  via?: SshTarget;
 }
 
 /**

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { Host, SerialConfig } from '@shared/config.js';
+import type { CredentialType, Host, SerialConfig } from '@shared/config.js';
 import type { Protocol } from '@shared/types.js';
 import { useConfig } from '@renderer/stores/config.js';
 import { DEFAULT_SERIAL, SerialFields } from './SerialFields.js';
@@ -32,7 +32,8 @@ export function HostForm({ host }: Props): JSX.Element {
   const [credentialId, setCredentialId] = useState(
     host?.inlineCredential ? NEW_CREDENTIAL : (host?.credentialId ?? ''),
   );
-  const [inlineType, setInlineType] = useState<'password' | 'key'>(
+  const [jumpHostId, setJumpHostId] = useState(host?.jumpHostId ?? '');
+  const [inlineType, setInlineType] = useState<CredentialType>(
     host?.inlineCredential?.type ?? 'password',
   );
   const [inlineUser, setInlineUser] = useState(host?.inlineCredential?.username ?? '');
@@ -90,11 +91,14 @@ export function HostForm({ host }: Props): JSX.Element {
           : null,
         logging,
         favorite,
+        jumpHostId: protocol === 'ssh' ? jumpHostId || null : null,
         serial: protocol === 'serial' ? { ...serial, path: serial.path.trim() } : null,
         createdAt: host?.createdAt ?? new Date().toISOString(),
       },
       // An untouched secret field means "unchanged" (§6.3).
-      usesInline && secret ? { [inlineType === 'key' ? 'passphrase' : 'password']: secret } : undefined,
+      usesInline && secret && inlineType !== 'agent'
+        ? { [inlineType === 'key' ? 'passphrase' : 'password']: secret }
+        : undefined,
     );
   };
 
@@ -222,11 +226,15 @@ export function HostForm({ host }: Props): JSX.Element {
                   <select
                     id="inlineType"
                     value={inlineType}
-                    onChange={(event) => setInlineType(event.target.value as 'password' | 'key')}
+                    onChange={(event) => setInlineType(event.target.value as CredentialType)}
                   >
                     <option value="password">Password</option>
                     <option value="key">SSH key</option>
+                    <option value="agent">SSH agent</option>
                   </select>,
+                  inlineType === 'agent'
+                    ? 'Uses the keys loaded in ssh-agent, or Pageant / the OpenSSH agent on Windows.'
+                    : undefined,
                 )}
                 {field(
                   'inlineUser',
@@ -249,7 +257,7 @@ export function HostForm({ host }: Props): JSX.Element {
                     />,
                     'The key stays where it is — NS3H never copies key material.',
                   )}
-                {field(
+                {inlineType !== 'agent' && field(
                   'secret',
                   inlineType === 'key' ? 'Passphrase' : 'Password',
                   <SecretInput
@@ -276,6 +284,28 @@ export function HostForm({ host }: Props): JSX.Element {
             )}
           </>
         )}
+
+        {protocol === 'ssh' &&
+          field(
+            'jumpHost',
+            'Connect through (jump host)',
+            <select
+              id="jumpHost"
+              value={jumpHostId}
+              onChange={(event) => setJumpHostId(event.target.value)}
+            >
+              <option value="">Connect directly</option>
+              {snapshot.hosts.hosts
+                .filter((entry) => entry.protocol === 'ssh' && entry.id !== host?.id)
+                .map((entry) => (
+                  <option key={entry.id} value={entry.id}>
+                    {entry.name} ({entry.address})
+                  </option>
+                ))}
+            </select>,
+            'For devices only reachable through a bastion or management server, like ssh -J. ' +
+              'The jump host must allow TCP forwarding.',
+          )}
 
         <label className={styles.toggleRow}>
           <input

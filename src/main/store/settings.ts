@@ -77,6 +77,8 @@ export function normaliseSettings(raw: unknown): Settings {
     showFavoriteHosts: settings.showFavoriteHosts !== false,
     // Default on: pasting several lines into a live device is worth a pause.
     pasteWarnMultiline: settings.pasteWarnMultiline !== false,
+    // Off unless asked for: redialling on its own is a surprise if you did not want it.
+    autoReconnect: settings.autoReconnect === true,
   };
 }
 

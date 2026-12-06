@@ -22,6 +22,9 @@ import { ScpTransport } from '../files/scp.js';
 import type { SessionTransferMode } from '@shared/transfer.js';
 import type { SessionLogWriter } from '../logging/writer.js';
 
+/** How long output is gathered before it is sent on; see `emitData`. */
+const DATA_BATCH_MS = 4;
+
 export function newId(prefix: string): string {
   return `${prefix}_${randomBytes(4).toString('hex')}`;
 }
@@ -102,6 +105,9 @@ export class SessionManager {
   private readonly sizes = new Map<string, { cols: number; rows: number }>();
   private readonly hostKeyPrompts = new Map<string, Pending<boolean>>();
   private readonly authPrompts = new Map<string, Pending<string[] | null>>();
+  /** Output waiting to go to the window; see `emitData`. */
+  private readonly outbound = new Map<string, Buffer[]>();
+  private outboundTimer: NodeJS.Timeout | null = null;
 
   constructor(
     private readonly sender: WebContents,
@@ -176,7 +182,7 @@ export class SessionManager {
         if (!current()) return;
         this.emit(IpcChannel.sessionNotice, { sessionId, level, text });
       },
-      verifyHostKey: (identity) => this.resolveHostKey(sessionId, target, identity),
+      verifyHostKey: (identity, endpoint) => this.resolveHostKey(sessionId, endpoint, identity),
       promptAuth: (request) => this.askAuth(sessionId, request),
     });
 
@@ -461,11 +467,11 @@ export class SessionManager {
     return new ScpTransport((command) => connection.exec(command));
   }
 
-  /** Serial only — the toolbar button is hidden for other protocols. */
+  /** Serial, or SSH / telnet to a console server that passes a break on. */
   async sendBreak(sessionId: string): Promise<void> {
     const session = this.sessions.get(sessionId);
     if (!session?.connection.sendBreak) {
-      throw new Error('Send Break only applies to a serial session.');
+      throw new Error('This session cannot send a break.');
     }
     await session.connection.sendBreak();
     this.emit(IpcChannel.sessionNotice, {
@@ -505,6 +511,15 @@ export class SessionManager {
     if (!session) return;
     session.connection.close();
     void this.finish(sessionId);
+  }
+
+  /** Sessions that are up or on their way up — what closing the window would cut off. */
+  liveCount(): number {
+    let count = 0;
+    for (const session of this.sessions.values()) {
+      if (session.info.status === 'connected' || session.info.status === 'connecting') count += 1;
+    }
+    return count;
   }
 
   closeAll(): void {
@@ -569,6 +584,13 @@ export class SessionManager {
     for (const chunk of session.pending) log.write(chunk);
     session.pending = [];
     session.log = log;
+    // A disk that fills, or a network share that goes away, mid-session: the recording
+    // stops and the user is told, instead of the toolbar saying "Logging" over nothing.
+    log.onError = (error) => {
+      if (this.sessions.get(sessionId)?.log === log) {
+        this.stopLogging(sessionId, new Error(`could not write ${log.path} (${error.message})`));
+      }
+    };
     session.info.logPath = log.path;
     // A dedicated event: re-emitting `status` would look like a second connect,
     // and the renderer would print the connection banner again — mid-line, on top
@@ -730,12 +752,41 @@ export class SessionManager {
     });
   }
 
+  /**
+   * Output is gathered for a few milliseconds and sent as one message.
+   *
+   * A device dumping `show tech-support` hands over thousands of small packets a
+   * second, and each used to become its own IPC message and its own terminal write.
+   * A short window keeps typing feeling instant — an echo waits at most this long —
+   * while a flood goes over in a few large pieces instead of many tiny ones.
+   */
   private emitData(sessionId: string, chunk: Buffer): void {
-    // A copy, because the Buffer is pooled and IPC serialisation is asynchronous.
-    this.emit(IpcChannel.sessionData, { sessionId, data: new Uint8Array(chunk) });
+    // A copy, because the Buffer is pooled and is reused once this returns.
+    const queued = this.outbound.get(sessionId);
+    if (queued) queued.push(Buffer.from(chunk));
+    else this.outbound.set(sessionId, [Buffer.from(chunk)]);
+    this.outboundTimer ??= setTimeout(() => this.flushOutbound(), DATA_BATCH_MS);
   }
 
+  private flushOutbound(): void {
+    if (this.outboundTimer) clearTimeout(this.outboundTimer);
+    this.outboundTimer = null;
+    if (this.outbound.size === 0) return;
+    const batches = [...this.outbound];
+    this.outbound.clear();
+    for (const [sessionId, chunks] of batches) {
+      const data = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+      this.send(IpcChannel.sessionData, { sessionId, data: new Uint8Array(data) });
+    }
+  }
+
+  /** Everything else keeps its place after the output that came before it. */
   private emit(channel: string, payload: unknown): void {
+    this.flushOutbound();
+    this.send(channel, payload);
+  }
+
+  private send(channel: string, payload: unknown): void {
     if (this.sender.isDestroyed()) return;
     this.sender.send(channel, payload);
   }

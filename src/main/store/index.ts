@@ -160,6 +160,7 @@ export class ConfigService {
       };
     }
 
+    const via = host.jumpHostId ? await this.jumpTarget(host.jumpHostId, [host.id]) : undefined;
     return {
       ...base,
       kind: 'ssh',
@@ -168,7 +169,32 @@ export class ConfigService {
         address: host.address,
         port: host.port ?? 22,
         auth: await this.resolveAuth(host),
+        ...(via ? { via } : {}),
       },
+    };
+  }
+
+  /**
+   * A jump host, resolved the same way a host being opened is, including a jump host of
+   * its own. A chain that loops back on itself is refused rather than followed forever.
+   */
+  private async jumpTarget(hostId: string, seen: string[]): Promise<SshTarget> {
+    if (seen.includes(hostId) || seen.length > 4) {
+      throw new Error('The jump hosts for this host form a loop. Check each one’s jump host.');
+    }
+    const host = (await this.hosts.read()).hosts.find((entry) => entry.id === hostId);
+    if (!host || host.protocol !== 'ssh' || !host.address) {
+      throw new Error('This host’s jump host no longer exists, or is not an SSH host.');
+    }
+    const via = host.jumpHostId
+      ? await this.jumpTarget(host.jumpHostId, [...seen, host.id])
+      : undefined;
+    return {
+      name: host.name,
+      address: host.address,
+      port: host.port ?? 22,
+      auth: await this.resolveAuth(host),
+      ...(via ? { via } : {}),
     };
   }
 
@@ -204,6 +230,7 @@ export class ConfigService {
     );
     if (!credential) return null;
 
+    if (credential.type === 'agent') return { kind: 'agent', username: credential.username };
     if (credential.type === 'key' && credential.keyPath) {
       const passphrase = await this.secrets.get(credential.id, 'passphrase');
       return {
@@ -223,6 +250,7 @@ export class ConfigService {
   private async resolveAuth(host: Host): Promise<SshAuth> {
     if (host.inlineCredential) {
       const inline = host.inlineCredential;
+      if (inline.type === 'agent') return { kind: 'agent', username: inline.username };
       if (inline.type === 'key' && inline.keyPath) {
         const passphrase = await this.secrets.get(host.id, 'passphrase');
         return {

@@ -246,7 +246,10 @@ async function parseFileTarget(raw: unknown): Promise<FileTargetInput> {
     const auth = await config().resolveCredential(input.credentialId);
     if (!auth) throw new Error('That credential no longer exists.');
     target.username = auth.username || target.username;
-    if (auth.kind === 'key') {
+    if (auth.kind === 'agent') {
+      target.agent = true;
+      delete target.password;
+    } else if (auth.kind === 'key') {
       target.keyPath = auth.keyPath;
       if (auth.passphrase) target.passphrase = auth.passphrase;
       delete target.password;
@@ -852,6 +855,13 @@ export function registerIpc(): void {
   handle(IpcChannel.windowClose, (event) =>
     BrowserWindow.fromWebContents(event.sender)?.close(),
   );
+}
+
+/** Open sessions across every window, for the "quit anyway?" question. */
+export function liveSessionCount(): number {
+  let count = 0;
+  for (const manager of managers.values()) count += manager.liveCount();
+  return count;
 }
 
 export function closeAllSessions(): void {

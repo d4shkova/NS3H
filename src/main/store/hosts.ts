@@ -39,7 +39,7 @@ function normaliseSerial(raw: unknown): SerialConfig | null {
 function normaliseInline(raw: unknown): InlineCredential | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const inline = raw as Partial<InlineCredential>;
-  if (inline.type !== 'password' && inline.type !== 'key') return null;
+  if (inline.type !== 'password' && inline.type !== 'key' && inline.type !== 'agent') return null;
   return {
     type: inline.type,
     username: asString(inline.username),
@@ -71,6 +71,10 @@ export function normaliseHost(raw: unknown): Host | null {
     // Off unless the file says otherwise — a host from before favourites existed is not
     // one, and neither is one written by an older version.
     favorite: host.favorite === true,
+    jumpHostId:
+      protocol === 'ssh' && asNullableString(host.jumpHostId) !== host.id
+        ? asNullableString(host.jumpHostId)
+        : null,
     serial: protocol === 'serial' ? normaliseSerial(host.serial) : null,
     createdAt: asString(host.createdAt, new Date().toISOString()),
   };
@@ -121,7 +125,13 @@ export function upsertHost(file: HostsFile, host: Host): HostsFile {
 }
 
 export function removeHost(file: HostsFile, hostId: string): HostsFile {
-  return { ...file, hosts: file.hosts.filter((host) => host.id !== hostId) };
+  // Hosts that jumped through the one being removed now connect directly.
+  return {
+    ...file,
+    hosts: file.hosts
+      .filter((host) => host.id !== hostId)
+      .map((host) => (host.jumpHostId === hostId ? { ...host, jumpHostId: null } : host)),
+  };
 }
 
 export function upsertFolder(file: HostsFile, folder: Folder): HostsFile {

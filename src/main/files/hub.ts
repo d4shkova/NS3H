@@ -81,8 +81,10 @@ export class TransferHub {
     const callbacks = {
       // The host-key modal is app-level, not per-tab, so it appears for a connection
       // with no session behind it — and a key trusted here lands in the same file.
-      verifyHostKey: (identity: Parameters<typeof this.prompts.resolveHostKey>[2]) =>
-        this.prompts.resolveHostKey(id, { address: target.host, port: target.port }, identity),
+      verifyHostKey: (
+        identity: Parameters<typeof this.prompts.resolveHostKey>[2],
+        endpoint: { address: string; port: number },
+      ) => this.prompts.resolveHostKey(id, endpoint, identity),
       onClosed: () => this.forget(id),
       onNotice: (level: string, text: string) => {
         if (level !== 'info') notices.push(text);

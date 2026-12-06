@@ -1,6 +1,6 @@
 {
   "name": "ns3h",
-  "version": "1.1.11",
+  "version": "1.2.0",
   "description": "Cross-platform terminal client for network engineers",
   "main": "./out/main/index.js",
   "author": {

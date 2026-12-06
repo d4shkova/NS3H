@@ -171,7 +171,46 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
     };
   }, [sourceId]);
 
-  const download = async (entry: RemoteEntry) => {
+  /** Whole folders go over SFTP only: SCP and SMB here move one file at a time. */
+  const foldersSupported = tab.protocol === 'sftp' && !(tab.kind === 'session' && tab.mode === 'scp');
+
+  /**
+   * Asks before a transfer replaces something already there. Only what the panes are
+   * showing can be checked, which is exactly where the transfer is going.
+   */
+  const confirmOverwrite = (names: string[], where: string, run: () => void) => {
+    if (names.length === 0) {
+      run();
+      return;
+    }
+    const list = names.length <= 5 ? names.join(', ') : `${names.slice(0, 5).join(', ')} and ${names.length - 5} more`;
+    setDialog({
+      title: names.length === 1 ? `Replace ${names[0]}?` : `Replace ${names.length} items?`,
+      body:
+        `${list} already ${names.length === 1 ? 'exists' : 'exist'} in ${where}. ` +
+        `Replacing overwrites ${names.length === 1 ? 'it' : 'them'} — a folder is merged ` +
+        'file by file.',
+      confirmLabel: 'Replace',
+      danger: true,
+      onConfirm: async () => run(),
+    });
+  };
+
+  const download = (entry: RemoteEntry) => {
+    const clash = local.entries.some((existing) => existing.name === entry.name);
+    confirmOverwrite(clash ? [entry.name] : [], local.path, () => void downloadNow(entry));
+  };
+
+  const uploadPaths = (paths: string[]) => {
+    if (paths.length === 0 || !tab.path) return;
+    const names = paths.map((path) => path.split(/[\\/]/).pop() ?? path);
+    const clashes = tab.browsable
+      ? names.filter((name) => remote.some((existing) => existing.name === name))
+      : [];
+    confirmOverwrite(clashes, tab.path, () => void uploadNow(paths));
+  };
+
+  const downloadNow = async (entry: RemoteEntry) => {
     started();
     setError(null);
     try {
@@ -188,8 +227,7 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
    * progress strip holds a handful of rows, and a device being handed four firmware
    * images at once is not faster for it.
    */
-  const uploadPaths = async (paths: string[]) => {
-    if (paths.length === 0 || !tab.path) return;
+  const uploadNow = async (paths: string[]) => {
     started();
     setError(null);
     const failures: string[] = [];
@@ -229,7 +267,7 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
       return;
     }
 
-    await uploadPaths(paths);
+    uploadPaths(paths);
   };
 
   const refreshRemote = () => {
@@ -304,11 +342,18 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
     const items: FileMenuItem[] = [];
     if (entry.directory) {
       items.push({ label: 'Open', onSelect: () => void loadRemote(entry.path) });
+      if (foldersSupported) {
+        items.push({
+          label: 'Download folder to this computer',
+          disabled: busy,
+          onSelect: () => download(entry),
+        });
+      }
     } else {
       items.push({
         label: 'Download to this computer',
         disabled: busy,
-        onSelect: () => void download(entry),
+        onSelect: () => download(entry),
       });
     }
     if (can.rename) items.push({ label: 'Rename…', onSelect: () => renameEntry(entry) });
@@ -394,11 +439,18 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
     }
     if (entry.directory) {
       items.push({ label: 'Open', onSelect: () => void loadLocal(entry.path) });
+      if (foldersSupported) {
+        items.push({
+          label: `Upload folder to ${tab.path || 'the device'}`,
+          disabled: busy || !tab.path,
+          onSelect: () => uploadPaths([entry.path]),
+        });
+      }
     } else {
       items.push({
         label: `Upload to ${tab.path || 'the device'}`,
         disabled: busy || !tab.path,
-        onSelect: () => void uploadPaths([entry.path]),
+        onSelect: () => uploadPaths([entry.path]),
       });
       items.push({
         label: 'Open with default app',
@@ -538,7 +590,7 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
                 onClick={() => setSelected({ side: 'local', path: entry.path })}
                 onContextMenu={(event) => localMenu(event, entry)}
                 onDoubleClick={() =>
-                  entry.directory ? void loadLocal(entry.path) : void uploadPaths([entry.path])
+                  entry.directory ? void loadLocal(entry.path) : uploadPaths([entry.path])
                 }
                 title={
                   entry.directory ? 'Double-click to open' : `Double-click to upload to ${tab.path}`
@@ -673,7 +725,7 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
                 onClick={() => setSelected({ side: 'remote', path: entry.path })}
                 onContextMenu={(event) => remoteMenu(event, entry)}
                 onDoubleClick={() =>
-                  entry.directory ? void loadRemote(entry.path) : void download(entry)
+                  entry.directory ? void loadRemote(entry.path) : download(entry)
                 }
                 title={
                   entry.directory

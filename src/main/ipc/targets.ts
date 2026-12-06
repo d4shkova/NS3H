@@ -37,7 +37,7 @@ export async function parseTarget(
   }
 
   requireString(target?.auth?.username, 'username');
-  if (!['password', 'key', 'prompt'].includes(target.auth?.kind)) {
+  if (!['password', 'key', 'agent', 'prompt'].includes(target.auth?.kind)) {
     throw new Error('unsupported auth kind');
   }
   return { ...target, auth: target.auth, name: target.name || target.address };

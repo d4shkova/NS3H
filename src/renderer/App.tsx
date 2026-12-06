@@ -22,9 +22,70 @@ import { paneLayout } from './stores/pane.js';
 import { LockScreen } from './components/Lock/LockScreen.js';
 import { StatusBar } from './components/StatusBar/StatusBar.js';
 import { terminals } from './terminals/registry.js';
+import {
+  DEFAULT_FONT_SIZE,
+  MAX_FONT_SIZE,
+  MIN_FONT_SIZE,
+  matchShortcut,
+  type ShortcutAction,
+} from './terminals/shortcuts.js';
+import { cancelOnInput, noteSessionStatus } from './stores/autoReconnect.js';
 import { applyTheme } from './theme/apply.js';
 import { ansi, toCrlf } from './components/Terminal/theme.js';
 import styles from './App.module.css';
+
+const MAC = /Mac/i.test(navigator.userAgent);
+
+/** Acts on an app shortcut. Returns false when it does not apply right now. */
+function runShortcut(action: ShortcutAction): boolean {
+  const sessions = useSessions.getState();
+  const config = useConfig.getState();
+  const onSessions = config.view.kind === 'sessions' && sessions.tabs.length > 0;
+  const active = sessions.tabs.find((tab) => tab.id === sessions.activeId) ?? null;
+
+  switch (action) {
+    case 'zoomIn':
+    case 'zoomOut':
+    case 'zoomReset': {
+      if (!onSessions) return false;
+      const current = config.snapshot.settings.fontSize;
+      const next =
+        action === 'zoomReset'
+          ? DEFAULT_FONT_SIZE
+          : Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, current + (action === 'zoomIn' ? 1 : -1)));
+      if (next !== current) void config.saveSettings({ fontSize: next });
+      return true;
+    }
+    case 'nextTab':
+    case 'prevTab': {
+      if (!onSessions || sessions.tabs.length < 2) return onSessions;
+      const index = sessions.tabs.findIndex((tab) => tab.id === sessions.activeId);
+      const step = action === 'nextTab' ? 1 : -1;
+      const next = sessions.tabs[(index + step + sessions.tabs.length) % sessions.tabs.length];
+      sessions.setActive(next.id);
+      return true;
+    }
+    case 'find':
+      if (!onSessions || !active) return false;
+      sessions.setFindOpen(true);
+      return true;
+    case 'closeTab': {
+      if (!onSessions || !active) return false;
+      const live = active.status === 'connected' || active.status === 'connecting';
+      if (live && !window.confirm(`Disconnect and close ${active.name}?`)) return true;
+      sessions.closeTab(active.id);
+      return true;
+    }
+    case 'copy':
+      if (!active) return false;
+      terminals.copySelection(active.id);
+      return true;
+    case 'paste':
+      if (!onSessions || !active) return false;
+      void terminals.pasteFromClipboard(active.id);
+      return true;
+  }
+}
 
 const MIN_SIDEBAR = 15;
 const MAX_SIDEBAR = 35;
@@ -77,6 +138,12 @@ export function App(): JSX.Element {
     terminals.configure({
       confirmPaste: (text) => usePaste.getState().request(text),
       warnOnMultilinePaste: () => useConfig.getState().snapshot.settings.pasteWarnMultiline,
+      appearance: () => {
+        const { fontFamily, fontSize, scrollback } = useConfig.getState().snapshot.settings;
+        return { fontFamily, fontSize, scrollback };
+      },
+      isMac: () => MAC,
+      onInput: (sessionId) => cancelOnInput(sessionId),
     });
   }, [loadConfig, locked]);
 
@@ -125,6 +192,7 @@ export function App(): JSX.Element {
         terminals.write(event.sessionId, '');
         terminals.write(event.sessionId, paint(toCrlf(event.detail)));
       }
+      noteSessionStatus(event.sessionId, event.status);
     });
 
     const offLog = window.ns3h.session.onLog((event) =>
@@ -142,6 +210,37 @@ export function App(): JSX.Element {
   useEffect(() => {
     if (locked === false) applyTheme(themeId);
   }, [themeId, locked]);
+
+  // Font and scrollback from Settings (or zoom) reach terminals that are already open.
+  const terminalFont = useConfig((state) => state.snapshot.settings.fontFamily);
+  const terminalSize = useConfig((state) => state.snapshot.settings.fontSize);
+  const terminalScrollback = useConfig((state) => state.snapshot.settings.scrollback);
+  useEffect(() => {
+    terminals.applyAppearance();
+  }, [terminalFont, terminalSize, terminalScrollback]);
+
+  // The app's keyboard shortcuts. A focused terminal passes these keys on rather than
+  // sending them to the device (see `matchShortcut`), and they arrive here.
+  useEffect(() => {
+    if (locked !== false) return undefined;
+    const onKey = (event: KeyboardEvent) => {
+      const action = matchShortcut(event, MAC);
+      if (!action) return;
+      // In a text box of the app's own, copy and paste are the box's.
+      const target = event.target as HTMLElement | null;
+      const inField =
+        target instanceof HTMLElement &&
+        (target.matches('input, select, textarea') || target.isContentEditable) &&
+        !target.classList.contains('xterm-helper-textarea');
+      if (inField && (action === 'copy' || action === 'paste')) return;
+      if (runShortcut(action)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [locked]);
 
   /**
    * A file dropped anywhere that is not a drop target makes Chromium navigate to it —

@@ -4,6 +4,7 @@ import { useConfig } from '@renderer/stores/config.js';
 import { sessionTab, useTransfers } from '@renderer/stores/transfers.js';
 import { terminals } from '@renderer/terminals/registry.js';
 import { SecretInput } from '../Forms/SecretInput.js';
+import { FindBar } from './FindBar.js';
 import styles from './SessionOverlays.module.css';
 
 /**
@@ -13,6 +14,10 @@ import styles from './SessionOverlays.module.css';
  * moment — so anything that would have to move with it lives here instead, anchored to
  * the session area and acting on whichever session is active.
  */
+const MAC_HINT = /Mac/i.test(navigator.userAgent)
+  ? 'Find in this session (⌘F)'
+  : 'Find in this session (Ctrl+Shift+F)';
+
 export function SessionOverlays({ showToolbar }: { showToolbar: boolean }): JSX.Element | null {
   const tabs = useSessions((state) => state.tabs);
   const activeId = useSessions((state) => state.activeId);
@@ -23,6 +28,8 @@ export function SessionOverlays({ showToolbar }: { showToolbar: boolean }): JSX.
   const setView = useConfig((state) => state.setView);
   const [breaking, setBreaking] = useState(false);
   const [togglingLog, setTogglingLog] = useState(false);
+  const findOpen = useSessions((state) => state.findOpen);
+  const setFindOpen = useSessions((state) => state.setFindOpen);
 
   const tab = tabs.find((entry) => entry.id === activeId) ?? null;
   if (!tab) return null;
@@ -31,24 +38,35 @@ export function SessionOverlays({ showToolbar }: { showToolbar: boolean }): JSX.
     <>
       {showToolbar && (
       <div className={styles.toolbar}>
-        {tab.protocol === 'serial' && (
-          <button
-            type="button"
-            className={styles.button}
-            disabled={breaking || tab.status !== 'connected'}
-            title="Assert break for 250 ms — used for Cisco password recovery"
-            onClick={async () => {
-              setBreaking(true);
-              try {
-                await sendBreak(tab.id);
-              } finally {
-                setBreaking(false);
-              }
-            }}
-          >
-            {breaking ? 'Sending…' : 'Send break'}
-          </button>
-        )}
+        <button
+          type="button"
+          className={styles.button}
+          title={MAC_HINT}
+          onClick={() => setFindOpen(true)}
+        >
+          Find
+        </button>
+        <button
+          type="button"
+          className={styles.button}
+          disabled={breaking || tab.status !== 'connected'}
+          title={
+            tab.protocol === 'serial'
+              ? 'Assert break for 250 ms — used for Cisco password recovery'
+              : 'Send a break to a console server, which passes it to the serial port ' +
+                'behind it — for ROMMON and password recovery. Ordinary hosts ignore it.'
+          }
+          onClick={async () => {
+            setBreaking(true);
+            try {
+              await sendBreak(tab.id);
+            } finally {
+              setBreaking(false);
+            }
+          }}
+        >
+          {breaking ? 'Sending…' : 'Send break'}
+        </button>
         {tab.protocol === 'ssh' && (
           <button
             type="button"
@@ -98,6 +116,10 @@ export function SessionOverlays({ showToolbar }: { showToolbar: boolean }): JSX.
           Clear
         </button>
       </div>
+      )}
+
+      {showToolbar && findOpen && (
+        <FindBar key={tab.id} sessionId={tab.id} onClose={() => setFindOpen(false)} />
       )}
 
       {prompt && (

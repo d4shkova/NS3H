@@ -72,3 +72,44 @@ export function sshUtilities(): typeof sshUtils {
 export function supportedAlgorithms(): AlgorithmSupport {
   return ssh2().supported;
 }
+
+interface ProtocolInternals {
+  _packetRW: {
+    write: { allocStart: number; alloc(size: number): Buffer; finalize(packet: Buffer): Buffer };
+  };
+}
+
+/**
+ * Sends an RFC 4335 `break` request on a session channel — what a console server
+ * (Opengear, Avocent, Lantronix, a Cisco terminal server) turns into a serial break on
+ * the port behind it, for ROMMON and password recovery.
+ *
+ * ssh2 has no method for it, so the request is built the same way ssh2 builds its own
+ * `signal` request, on the same packet writer, so it is encrypted and sequenced like
+ * any other packet on the connection.
+ */
+export function sendChannelBreak(channel: unknown, lengthMs: number): void {
+  const internals = channel as {
+    outgoing?: { id?: number; state?: string };
+    _client?: { _protocol?: ProtocolInternals };
+  };
+  const protocol = internals._client?._protocol;
+  const id = internals.outgoing?.id;
+  if (!protocol || typeof id !== 'number' || internals.outgoing?.state !== 'open') {
+    throw new Error('The session channel is not open.');
+  }
+  const { sendPacket } = require('ssh2/lib/protocol/utils.js') as {
+    sendPacket: (proto: unknown, packet: Buffer) => void;
+  };
+  const writer = protocol._packetRW.write;
+  const name = 'break';
+  let p = writer.allocStart;
+  const packet = writer.alloc(1 + 4 + 4 + name.length + 1 + 4);
+  packet[p] = 98; // SSH_MSG_CHANNEL_REQUEST
+  packet.writeUInt32BE(id, ++p);
+  packet.writeUInt32BE(name.length, (p += 4));
+  packet.write(name, (p += 4), 'utf8');
+  packet[(p += name.length)] = 0; // want reply: no
+  packet.writeUInt32BE(lengthMs, ++p);
+  sendPacket(protocol, writer.finalize(packet));
+}

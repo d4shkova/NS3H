@@ -4,6 +4,7 @@ import { ThemePicker } from './ThemePicker.js';
 import { BackupSection } from './BackupSection.js';
 import { LaunchPassword } from './LaunchPassword.js';
 import { SidebarSection } from './SidebarSection.js';
+import { TerminalSection } from './TerminalSection.js';
 import styles from '../Forms/form.module.css';
 import own from './SettingsView.module.css';
 
@@ -29,7 +30,7 @@ const GROUPS: { key: GroupKey; label: string; note: string }[] = [
   { key: 'logs', label: 'Session logs', note: 'Where sessions are recorded' },
   { key: 'appearance', label: 'Appearance', note: 'Theme, interface and terminal' },
   { key: 'sidebar', label: 'Sidebar', note: 'Frequent and favourite hosts' },
-  { key: 'terminal', label: 'Terminal', note: 'Copy, paste and warnings' },
+  { key: 'terminal', label: 'Terminal', note: 'Font, paste, reconnect, shortcuts' },
   { key: 'security', label: 'Security', note: 'Keychain and launch password' },
   { key: 'backup', label: 'Backup', note: 'Export and import configuration' },
   { key: 'about', label: 'About', note: 'Version and author' },
@@ -38,7 +39,6 @@ const GROUPS: { key: GroupKey; label: string; note: string }[] = [
 export function SettingsView(): JSX.Element {
   const snapshot = useConfig((state) => state.snapshot);
   const chooseLogDirectory = useConfig((state) => state.chooseLogDirectory);
-  const saveSettings = useConfig((state) => state.saveSettings);
   const setView = useConfig((state) => state.setView);
   const [group, setGroup] = useState<GroupKey>('logs');
   /**
@@ -141,28 +141,7 @@ export function SettingsView(): JSX.Element {
 
             {group === 'sidebar' && <SidebarSection />}
 
-            {group === 'terminal' && (
-              <div className={styles.section}>
-                <div className={styles.sectionTitle}>Terminal</div>
-                <p className={own.status}>
-                  Selecting text in a session copies it. Right-click pastes.
-                </p>
-                <label className={own.toggle}>
-                  <input
-                    type="checkbox"
-                    checked={snapshot.settings.pasteWarnMultiline}
-                    onChange={(event) =>
-                      void saveSettings({ pasteWarnMultiline: event.target.checked })
-                    }
-                  />
-                  Warn before pasting more than one line
-                </label>
-                <p className={own.hint}>
-                  A multi-line paste runs each line as it arrives. With the warning off, it is
-                  sent straight to the device.
-                </p>
-              </div>
-            )}
+            {group === 'terminal' && <TerminalSection />}
 
             {group === 'security' && (
               <>

@@ -1,48 +1,42 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { PassThrough, Writable } from "node:stream";
-import type { SFTPWrapper } from "ssh2";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { SftpSession } from "../src/main/ssh/sftp.js";
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PassThrough, Writable } from 'node:stream';
+import type { SFTPWrapper } from 'ssh2';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { SftpSession } from '../src/main/ssh/sftp.js';
 
 /** A scripted SFTP channel: the parallel calls fail or succeed as told; streams always work. */
 function fakeSftp(fastError: (Error & { code?: number }) | null) {
   const calls: string[] = [];
   const written: Buffer[] = [];
   const sftp = {
-    stat: (_path: string, cb: (e: null, a: { size: number }) => void) =>
-      cb(null, { size: 5 }),
+    stat: (_path: string, cb: (e: null, a: { size: number }) => void) => cb(null, { size: 5 }),
     fastPut: (
       _f: string,
       _t: string,
       opts: { step: (n: number) => void },
       cb: (e?: Error | null) => void,
     ) => {
-      calls.push("fastPut");
+      calls.push('fastPut');
       if (!fastError) opts.step(5);
       cb(fastError);
     },
-    fastGet: (
-      _f: string,
-      to: string,
-      _o: unknown,
-      cb: (e?: Error | null) => void,
-    ) => {
-      calls.push("fastGet");
+    fastGet: (_f: string, to: string, _o: unknown, cb: (e?: Error | null) => void) => {
+      calls.push('fastGet');
       if (fastError) return cb(fastError);
-      void writeFile(to, "hello").then(() => cb(null));
+      void writeFile(to, 'hello').then(() => cb(null));
     },
     createWriteStream: () => {
-      calls.push("stream");
+      calls.push('stream');
       return new Writable({
         write: (chunk, _e, next) => (written.push(chunk), next()),
       });
     },
     createReadStream: () => {
-      calls.push("stream");
+      calls.push('stream');
       const source = new PassThrough();
-      source.end("hello");
+      source.end('hello');
       return source;
     },
   };
@@ -53,50 +47,44 @@ function fakeSftp(fastError: (Error & { code?: number }) | null) {
   };
 }
 
-describe("parallel SFTP transfers", () => {
-  let root = "";
-  let file = "";
+describe('parallel SFTP transfers', () => {
+  let root = '';
+  let file = '';
   beforeAll(async () => {
-    root = await mkdtemp(join(tmpdir(), "ns3h-fast-"));
-    file = join(root, "image.bin");
-    await writeFile(file, "hello");
+    root = await mkdtemp(join(tmpdir(), 'ns3h-fast-'));
+    file = join(root, 'image.bin');
+    await writeFile(file, 'hello');
   });
   afterAll(() => rm(root, { recursive: true, force: true }));
 
-  it("uploads with fastPut when the server copes", async () => {
+  it('uploads with fastPut when the server copes', async () => {
     const { session, calls } = fakeSftp(null);
-    await session.upload(file, "/flash", () => {});
-    expect(calls).toEqual(["fastPut"]);
+    await session.upload(file, '/flash', () => {});
+    expect(calls).toEqual(['fastPut']);
   });
 
-  it("falls back to a stream when the server chokes on parallel writes", async () => {
-    const { session, calls, written } = fakeSftp(
-      Object.assign(new Error("Failure"), { code: 4 }),
-    );
-    await session.upload(file, "/flash", () => {});
-    expect(calls).toEqual(["fastPut", "stream"]);
-    expect(Buffer.concat(written).toString()).toBe("hello");
+  it('falls back to a stream when the server chokes on parallel writes', async () => {
+    const { session, calls, written } = fakeSftp(Object.assign(new Error('Failure'), { code: 4 }));
+    await session.upload(file, '/flash', () => {});
+    expect(calls).toEqual(['fastPut', 'stream']);
+    expect(Buffer.concat(written).toString()).toBe('hello');
   });
 
-  it("does not retry a failure that would only repeat", async () => {
-    const { session, calls } = fakeSftp(
-      Object.assign(new Error("Permission denied"), { code: 3 }),
-    );
-    await expect(session.upload(file, "/flash", () => {})).rejects.toThrow(
-      /Permission/,
-    );
-    expect(calls).toEqual(["fastPut"]);
+  it('does not retry a failure that would only repeat', async () => {
+    const { session, calls } = fakeSftp(Object.assign(new Error('Permission denied'), { code: 3 }));
+    await expect(session.upload(file, '/flash', () => {})).rejects.toThrow(/Permission/);
+    expect(calls).toEqual(['fastPut']);
   });
 
-  it("downloads with fastGet, and streams after a failure", async () => {
+  it('downloads with fastGet, and streams after a failure', async () => {
     const ok = fakeSftp(null);
-    const target = await ok.session.download("/flash/a.txt", root, () => {});
-    expect(ok.calls).toEqual(["fastGet"]);
-    expect(await readFile(target, "utf8")).toBe("hello");
+    const target = await ok.session.download('/flash/a.txt', root, () => {});
+    expect(ok.calls).toEqual(['fastGet']);
+    expect(await readFile(target, 'utf8')).toBe('hello');
 
-    const bad = fakeSftp(Object.assign(new Error("Failure"), { code: 4 }));
-    const again = await bad.session.download("/flash/b.txt", root, () => {});
-    expect(bad.calls).toEqual(["fastGet", "stream"]);
-    expect(await readFile(again, "utf8")).toBe("hello");
+    const bad = fakeSftp(Object.assign(new Error('Failure'), { code: 4 }));
+    const again = await bad.session.download('/flash/b.txt', root, () => {});
+    expect(bad.calls).toEqual(['fastGet', 'stream']);
+    expect(await readFile(again, 'utf8')).toBe('hello');
   });
 });

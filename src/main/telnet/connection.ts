@@ -82,6 +82,12 @@ export class TelnetConnection {
     this.socket.write(escapeOutbound(Buffer.from(data, 'utf8')));
   }
 
+  /** IAC BRK — a console server passes it to the serial port as a real break. */
+  async sendBreak(): Promise<void> {
+    if (!this.socket || !this.connected) throw new Error('The session is not connected.');
+    this.socket.write(Buffer.from([255, 243]));
+  }
+
   resize(cols: number, rows: number): void {
     const message = this.negotiator.resize(cols, rows);
     if (message && this.socket && this.connected) this.socket.write(message);

@@ -1,10 +1,10 @@
-import { createReadStream, createWriteStream } from "node:fs";
-import { readdir, rm, stat } from "node:fs/promises";
-import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
-import { pipeline } from "node:stream/promises";
-import type { SFTPWrapper } from "ssh2";
-import type { RemoteEntry, TransferProgress } from "@shared/transfer.js";
+import { createReadStream, createWriteStream } from 'node:fs';
+import { mkdir, readdir, rm, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import type { SFTPWrapper } from 'ssh2';
+import type { RemoteEntry, TransferProgress } from '@shared/transfer.js';
 
 /** Parallel SFTP transfer tuning; see `SftpSession.fast`. */
 const FAST_CONCURRENCY = 64;
@@ -20,11 +20,11 @@ function isSymlink(mode: number): boolean {
 }
 
 export function permissionString(mode: number): string {
-  const bits = ["r", "w", "x"];
-  let text = isDirectory(mode) ? "d" : isSymlink(mode) ? "l" : "-";
+  const bits = ['r', 'w', 'x'];
+  let text = isDirectory(mode) ? 'd' : isSymlink(mode) ? 'l' : '-';
   for (let group = 2; group >= 0; group -= 1) {
     for (let bit = 2; bit >= 0; bit -= 1) {
-      text += mode & (1 << (group * 3 + bit)) ? bits[2 - bit] : "-";
+      text += mode & (1 << (group * 3 + bit)) ? bits[2 - bit] : '-';
     }
   }
   return text;
@@ -38,18 +38,47 @@ export function permissionString(mode: number): string {
  * file is already in.
  */
 export function siblingPath(path: string, name: string): string {
-  const parent = path.replace(/\/+$/, "").replace(/\/[^/]*$/, "");
+  const parent = path.replace(/\/+$/, '').replace(/\/[^/]*$/, '');
   return `${parent}/${name}`;
 }
 
 /** A remote path is joined POSIX-style regardless of what the client runs on. */
 export function joinRemote(base: string, segment: string): string {
-  if (segment === "..") {
-    const trimmed = base.replace(/\/+$/, "");
-    const parent = trimmed.slice(0, trimmed.lastIndexOf("/"));
-    return parent || "/";
+  if (segment === '..') {
+    const trimmed = base.replace(/\/+$/, '');
+    const parent = trimmed.slice(0, trimmed.lastIndexOf('/'));
+    return parent || '/';
   }
-  return `${base.replace(/\/+$/, "")}/${segment}`;
+  return `${base.replace(/\/+$/, '')}/${segment}`;
+}
+
+interface TreeEntry {
+  remote: string;
+  local: string;
+  directory: boolean;
+  size: number;
+}
+
+/** Every entry under a local folder, parents before children, paired with its remote path. */
+async function walkLocal(root: string, remoteRoot: string): Promise<TreeEntry[]> {
+  const out: TreeEntry[] = [];
+  const visit = async (local: string, remote: string) => {
+    for (const entry of await readdir(local, { withFileTypes: true })) {
+      // Links are skipped: following one can leave the folder, or loop.
+      if (entry.isSymbolicLink()) continue;
+      const localPath = join(local, entry.name);
+      const remotePath = joinRemote(remote, entry.name);
+      if (entry.isDirectory()) {
+        out.push({ local: localPath, remote: remotePath, directory: true, size: 0 });
+        await visit(localPath, remotePath);
+      } else if (entry.isFile()) {
+        const { size } = await stat(localPath);
+        out.push({ local: localPath, remote: remotePath, directory: false, size });
+      }
+    }
+  };
+  await visit(root, remoteRoot);
+  return out;
 }
 
 export class SftpSession {
@@ -89,20 +118,49 @@ export class SftpSession {
     });
   }
 
+  /** A file, or a whole folder — the folder is recreated under `localDirectory`. */
   async download(
     remotePath: string,
     localDirectory: string,
     onProgress: (progress: TransferProgress) => void,
   ): Promise<string> {
-    const size = await this.size(remotePath);
+    const attrs = await this.stat(remotePath);
     const target = join(localDirectory, basename(remotePath));
+    if (!isDirectory(attrs.mode)) {
+      await this.downloadFile(remotePath, target, attrs.size, onProgress);
+      return target;
+    }
 
+    const files = await this.walkRemote(remotePath, target);
+    const total = files.reduce((sum, file) => sum + file.size, 0);
+    let done = 0;
+    await mkdir(target, { recursive: true });
+    for (const file of files) {
+      if (file.directory) {
+        await mkdir(file.local, { recursive: true });
+        continue;
+      }
+      await this.downloadFile(file.remote, file.local, file.size, ({ transferred }) =>
+        onProgress({ transferred: done + transferred, total }),
+      );
+      done += file.size;
+      onProgress({ transferred: done, total });
+    }
+    return target;
+  }
+
+  private async downloadFile(
+    remotePath: string,
+    target: string,
+    size: number,
+    onProgress: (progress: TransferProgress) => void,
+  ): Promise<void> {
     // A size of 0 is what devices report for generated files (`/proc`, running
     // configs); the parallel path reads up to the stated size, so those are streamed.
     if (size > 0) {
       try {
-        await this.fast("get", remotePath, target, size, onProgress);
-        return target;
+        await this.fast('get', remotePath, target, size, onProgress);
+        return;
       } catch (error) {
         await rm(target, { force: true }).catch(() => {});
         if (!this.worthStreaming(error)) throw error;
@@ -112,7 +170,7 @@ export class SftpSession {
 
     let transferred = 0;
     const source = this.sftp.createReadStream(remotePath);
-    source.on("data", (chunk: Buffer) => {
+    source.on('data', (chunk: Buffer) => {
       transferred += chunk.length;
       onProgress({ transferred, total: size });
     });
@@ -125,26 +183,49 @@ export class SftpSession {
       await rm(target, { force: true }).catch(() => {});
       throw error;
     }
-    return target;
   }
 
+  /** A file, or a whole folder — the folder is recreated inside `remoteDirectory`. */
   async upload(
     localPath: string,
     remoteDirectory: string,
     onProgress: (progress: TransferProgress) => void,
   ): Promise<string> {
     const info = await stat(localPath);
-    if (info.isDirectory()) {
-      throw new Error(
-        "Directories cannot be transferred yet — send individual files.",
-      );
-    }
     const target = joinRemote(remoteDirectory, basename(localPath));
+    if (!info.isDirectory()) {
+      await this.uploadFile(localPath, target, info.size, onProgress);
+      return target;
+    }
 
-    if (info.size > 0) {
+    const files = await walkLocal(localPath, target);
+    const total = files.reduce((sum, file) => sum + file.size, 0);
+    let done = 0;
+    await this.ensureRemoteDirectory(target);
+    for (const file of files) {
+      if (file.directory) {
+        await this.ensureRemoteDirectory(file.remote);
+        continue;
+      }
+      await this.uploadFile(file.local, file.remote, file.size, ({ transferred }) =>
+        onProgress({ transferred: done + transferred, total }),
+      );
+      done += file.size;
+      onProgress({ transferred: done, total });
+    }
+    return target;
+  }
+
+  private async uploadFile(
+    localPath: string,
+    target: string,
+    size: number,
+    onProgress: (progress: TransferProgress) => void,
+  ): Promise<void> {
+    if (size > 0) {
       try {
-        await this.fast("put", localPath, target, info.size, onProgress);
-        return target;
+        await this.fast('put', localPath, target, size, onProgress);
+        return;
       } catch (error) {
         if (!this.worthStreaming(error)) throw error;
         // Fall through: retry the slow, sequential way, which overwrites what was sent.
@@ -153,13 +234,50 @@ export class SftpSession {
 
     let transferred = 0;
     const source = createReadStream(localPath);
-    source.on("data", (chunk: Buffer | string) => {
+    source.on('data', (chunk: Buffer | string) => {
       transferred += chunk.length;
-      onProgress({ transferred, total: info.size });
+      onProgress({ transferred, total: size });
     });
 
     await pipeline(source, this.sftp.createWriteStream(target));
-    return target;
+  }
+
+  /** Creates a folder unless it is already there; a file in its place is an error. */
+  private async ensureRemoteDirectory(path: string): Promise<void> {
+    const existing = await this.stat(path).catch(() => null);
+    if (existing) {
+      if (!isDirectory(existing.mode)) throw new Error(`${path} exists and is not a folder.`);
+      return;
+    }
+    await this.mkdir(path);
+  }
+
+  /** Every entry under a remote folder, parents before children, paired with its local path. */
+  private async walkRemote(root: string, localRoot: string): Promise<TreeEntry[]> {
+    const out: TreeEntry[] = [];
+    const visit = async (remote: string, local: string) => {
+      for (const entry of await this.list(remote)) {
+        if (entry.name === '.' || entry.name === '..' || entry.symlink) continue;
+        const localPath = join(local, entry.name);
+        out.push({
+          remote: entry.path,
+          local: localPath,
+          directory: entry.directory,
+          size: entry.size,
+        });
+        if (entry.directory) await visit(entry.path, localPath);
+      }
+    };
+    await visit(root, localRoot);
+    return out;
+  }
+
+  private stat(path: string): Promise<{ mode: number; size: number }> {
+    return new Promise((resolveStat, reject) => {
+      this.sftp.stat(path, (error, attrs) =>
+        error ? reject(new Error(`Could not read ${path}: ${error.message}`)) : resolveStat(attrs),
+      );
+    });
   }
 
   /**
@@ -171,7 +289,7 @@ export class SftpSession {
    * channel's default window, so the window rather than latency becomes the limit.
    */
   private fast(
-    direction: "put" | "get",
+    direction: 'put' | 'get',
     from: string,
     to: string,
     total: number,
@@ -184,7 +302,7 @@ export class SftpSession {
     };
     return new Promise((done, reject) => {
       const finish = (error?: Error | null) => (error ? reject(error) : done());
-      if (direction === "put") this.sftp.fastPut(from, to, options, finish);
+      if (direction === 'put') this.sftp.fastPut(from, to, options, finish);
       else this.sftp.fastGet(from, to, options, finish);
     });
   }
@@ -217,9 +335,7 @@ export class SftpSession {
   rename(path: string, name: string): Promise<void> {
     return new Promise((done, reject) => {
       this.sftp.rename(path, siblingPath(path, name), (error) =>
-        error
-          ? reject(new Error(`Could not rename ${path}: ${error.message}`))
-          : done(),
+        error ? reject(new Error(`Could not rename ${path}: ${error.message}`)) : done(),
       );
     });
   }
@@ -235,9 +351,7 @@ export class SftpSession {
   remove(path: string, directory: boolean): Promise<void> {
     return new Promise((done, reject) => {
       const finish = (error: Error | null | undefined) =>
-        error
-          ? reject(new Error(`Could not delete ${path}: ${error.message}`))
-          : done();
+        error ? reject(new Error(`Could not delete ${path}: ${error.message}`)) : done();
       if (directory) this.sftp.rmdir(path, finish);
       else this.sftp.unlink(path, finish);
     });
@@ -247,11 +361,7 @@ export class SftpSession {
     return new Promise((done, reject) => {
       this.sftp.chmod(path, mode, (error) =>
         error
-          ? reject(
-              new Error(
-                `Could not set the permissions on ${path}: ${error.message}`,
-              ),
-            )
+          ? reject(new Error(`Could not set the permissions on ${path}: ${error.message}`))
           : done(),
       );
     });
@@ -260,17 +370,7 @@ export class SftpSession {
   mkdir(path: string): Promise<void> {
     return new Promise((done, reject) => {
       this.sftp.mkdir(path, (error) =>
-        error
-          ? reject(new Error(`Could not create ${path}: ${error.message}`))
-          : done(),
-      );
-    });
-  }
-
-  private size(path: string): Promise<number> {
-    return new Promise((resolveSize, reject) => {
-      this.sftp.stat(path, (error, attrs) =>
-        error ? reject(error) : resolveSize(attrs.size),
+        error ? reject(new Error(`Could not create ${path}: ${error.message}`)) : done(),
       );
     });
   }
@@ -289,9 +389,7 @@ export interface LocalEntry {
 }
 
 /** The local half of the dual pane. Kept here so both sides read the same shape. */
-export async function listLocal(
-  path: string,
-): Promise<{ path: string; entries: LocalEntry[] }> {
+export async function listLocal(path: string): Promise<{ path: string; entries: LocalEntry[] }> {
   const full = resolve(path || homedir());
   const names = await readdir(full);
 
@@ -325,11 +423,11 @@ export async function listLocal(
   const parent = dirname(full);
   if (parent !== full) {
     entries.unshift({
-      name: "..",
+      name: '..',
       path: parent,
       directory: true,
       size: 0,
-      modified: "",
+      modified: '',
     });
   }
 

@@ -27,6 +27,13 @@ export interface JsonStoreOptions<T extends Versioned> {
  */
 export class JsonStore<T extends Versioned> {
   private cache: T | null = null;
+  /**
+   * Every write and update runs after the one before it. Two read-modify-write calls
+   * that overlapped used to both read the same state, and the second write threw away
+   * the first one's change — and both wrote through the same temporary file, so one
+   * rename could find it already gone.
+   */
+  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly options: JsonStoreOptions<T>) {}
 
@@ -49,7 +56,18 @@ export class JsonStore<T extends Versioned> {
     return this.cache;
   }
 
-  async write(value: T): Promise<T> {
+  write(value: T): Promise<T> {
+    return this.serialise(() => this.writeNow(value));
+  }
+
+  private serialise<R>(run: () => Promise<R>): Promise<R> {
+    const next = this.queue.then(run, run);
+    // The chain carries on whether this one succeeded or not.
+    this.queue = next.catch(() => {});
+    return next;
+  }
+
+  private async writeNow(value: T): Promise<T> {
     const normalised = this.options.normalise(value);
     this.cache = normalised;
     await mkdir(dirname(this.options.file), { recursive: true });
@@ -60,8 +78,8 @@ export class JsonStore<T extends Versioned> {
   }
 
   /** Read, transform, write — the shape every CRUD operation takes. */
-  async update(transform: (current: T) => T): Promise<T> {
-    return this.write(transform(await this.read()));
+  update(transform: (current: T) => T): Promise<T> {
+    return this.serialise(async () => this.writeNow(transform(await this.read())));
   }
 
   /** Drops the cache so the next read hits disk. Used by tests and hand-edits. */
