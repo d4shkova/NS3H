@@ -1,10 +1,14 @@
-import { createReadStream, createWriteStream } from 'node:fs';
-import { readdir, rm, stat } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
-import { pipeline } from 'node:stream/promises';
-import type { SFTPWrapper } from 'ssh2';
-import type { RemoteEntry, TransferProgress } from '@shared/transfer.js';
+import { createReadStream, createWriteStream } from "node:fs";
+import { readdir, rm, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { pipeline } from "node:stream/promises";
+import type { SFTPWrapper } from "ssh2";
+import type { RemoteEntry, TransferProgress } from "@shared/transfer.js";
+
+/** Parallel SFTP transfer tuning; see `SftpSession.fast`. */
+const FAST_CONCURRENCY = 64;
+const FAST_CHUNK = 32 * 1024;
 
 /** POSIX file mode bits, since the remote side is not the local platform. */
 function isDirectory(mode: number): boolean {
@@ -16,11 +20,11 @@ function isSymlink(mode: number): boolean {
 }
 
 export function permissionString(mode: number): string {
-  const bits = ['r', 'w', 'x'];
-  let text = isDirectory(mode) ? 'd' : isSymlink(mode) ? 'l' : '-';
+  const bits = ["r", "w", "x"];
+  let text = isDirectory(mode) ? "d" : isSymlink(mode) ? "l" : "-";
   for (let group = 2; group >= 0; group -= 1) {
     for (let bit = 2; bit >= 0; bit -= 1) {
-      text += mode & (1 << (group * 3 + bit)) ? bits[2 - bit] : '-';
+      text += mode & (1 << (group * 3 + bit)) ? bits[2 - bit] : "-";
     }
   }
   return text;
@@ -34,18 +38,18 @@ export function permissionString(mode: number): string {
  * file is already in.
  */
 export function siblingPath(path: string, name: string): string {
-  const parent = path.replace(/\/+$/, '').replace(/\/[^/]*$/, '');
+  const parent = path.replace(/\/+$/, "").replace(/\/[^/]*$/, "");
   return `${parent}/${name}`;
 }
 
 /** A remote path is joined POSIX-style regardless of what the client runs on. */
 export function joinRemote(base: string, segment: string): string {
-  if (segment === '..') {
-    const trimmed = base.replace(/\/+$/, '');
-    const parent = trimmed.slice(0, trimmed.lastIndexOf('/'));
-    return parent || '/';
+  if (segment === "..") {
+    const trimmed = base.replace(/\/+$/, "");
+    const parent = trimmed.slice(0, trimmed.lastIndexOf("/"));
+    return parent || "/";
   }
-  return `${base.replace(/\/+$/, '')}/${segment}`;
+  return `${base.replace(/\/+$/, "")}/${segment}`;
 }
 
 export class SftpSession {
@@ -93,9 +97,22 @@ export class SftpSession {
     const size = await this.size(remotePath);
     const target = join(localDirectory, basename(remotePath));
 
+    // A size of 0 is what devices report for generated files (`/proc`, running
+    // configs); the parallel path reads up to the stated size, so those are streamed.
+    if (size > 0) {
+      try {
+        await this.fast("get", remotePath, target, size, onProgress);
+        return target;
+      } catch (error) {
+        await rm(target, { force: true }).catch(() => {});
+        if (!this.worthStreaming(error)) throw error;
+        // Fall through: retry the slow, sequential way.
+      }
+    }
+
     let transferred = 0;
     const source = this.sftp.createReadStream(remotePath);
-    source.on('data', (chunk: Buffer) => {
+    source.on("data", (chunk: Buffer) => {
       transferred += chunk.length;
       onProgress({ transferred, total: size });
     });
@@ -118,13 +135,25 @@ export class SftpSession {
   ): Promise<string> {
     const info = await stat(localPath);
     if (info.isDirectory()) {
-      throw new Error('Directories cannot be transferred yet — send individual files.');
+      throw new Error(
+        "Directories cannot be transferred yet — send individual files.",
+      );
     }
     const target = joinRemote(remoteDirectory, basename(localPath));
 
+    if (info.size > 0) {
+      try {
+        await this.fast("put", localPath, target, info.size, onProgress);
+        return target;
+      } catch (error) {
+        if (!this.worthStreaming(error)) throw error;
+        // Fall through: retry the slow, sequential way, which overwrites what was sent.
+      }
+    }
+
     let transferred = 0;
     const source = createReadStream(localPath);
-    source.on('data', (chunk: Buffer | string) => {
+    source.on("data", (chunk: Buffer | string) => {
       transferred += chunk.length;
       onProgress({ transferred, total: info.size });
     });
@@ -133,11 +162,64 @@ export class SftpSession {
     return target;
   }
 
+  /**
+   * The fast path: ssh2's `fastPut` / `fastGet` keep many read or write requests in
+   * flight at once instead of waiting for each one to be acknowledged before sending the
+   * next. On anything but a LAN that round trip is the whole cost — a stream moves one
+   * 32 KB block per round trip, so 50 ms of latency caps it near 640 KB/s no matter how
+   * fast the link is. 64 requests × 32 KB keeps 2 MB in flight, which is the SSH
+   * channel's default window, so the window rather than latency becomes the limit.
+   */
+  private fast(
+    direction: "put" | "get",
+    from: string,
+    to: string,
+    total: number,
+    onProgress: (progress: TransferProgress) => void,
+  ): Promise<void> {
+    const options = {
+      concurrency: FAST_CONCURRENCY,
+      chunkSize: FAST_CHUNK,
+      step: (transferred: number) => onProgress({ transferred, total }),
+    };
+    return new Promise((done, reject) => {
+      const finish = (error?: Error | null) => (error ? reject(error) : done());
+      if (direction === "put") this.sftp.fastPut(from, to, options, finish);
+      else this.sftp.fastGet(from, to, options, finish);
+    });
+  }
+
+  /**
+   * Whether a failed parallel transfer is worth repeating one block at a time.
+   *
+   * Some embedded SFTP servers cannot handle requests arriving out of order or many at
+   * once, and fail mid-file. Errors that would fail the same way again — the file or
+   * directory is missing, permission is denied, the disk is full, the connection is
+   * gone — are passed straight through instead of costing a second attempt.
+   */
+  private worthStreaming(error: unknown): boolean {
+    const message = error instanceof Error ? error.message : String(error);
+    const code = (error as { code?: unknown } | null)?.code;
+    if (
+      /no such file|permission denied|not connected|no space|quota|closed|ENOENT|EACCES|ENOSPC/i.test(
+        message,
+      )
+    ) {
+      return false;
+    }
+    // SFTP status codes: 2 no such file, 3 permission denied, 4 failure (the one an
+    // overwhelmed server sends), 7 connection lost.
+    if (code === 2 || code === 3 || code === 7) return false;
+    return true;
+  }
+
   /** Renames in place: the file keeps the directory it is in and takes a new name. */
   rename(path: string, name: string): Promise<void> {
     return new Promise((done, reject) => {
       this.sftp.rename(path, siblingPath(path, name), (error) =>
-        error ? reject(new Error(`Could not rename ${path}: ${error.message}`)) : done(),
+        error
+          ? reject(new Error(`Could not rename ${path}: ${error.message}`))
+          : done(),
       );
     });
   }
@@ -153,7 +235,9 @@ export class SftpSession {
   remove(path: string, directory: boolean): Promise<void> {
     return new Promise((done, reject) => {
       const finish = (error: Error | null | undefined) =>
-        error ? reject(new Error(`Could not delete ${path}: ${error.message}`)) : done();
+        error
+          ? reject(new Error(`Could not delete ${path}: ${error.message}`))
+          : done();
       if (directory) this.sftp.rmdir(path, finish);
       else this.sftp.unlink(path, finish);
     });
@@ -176,7 +260,9 @@ export class SftpSession {
   mkdir(path: string): Promise<void> {
     return new Promise((done, reject) => {
       this.sftp.mkdir(path, (error) =>
-        error ? reject(new Error(`Could not create ${path}: ${error.message}`)) : done(),
+        error
+          ? reject(new Error(`Could not create ${path}: ${error.message}`))
+          : done(),
       );
     });
   }
@@ -203,7 +289,9 @@ export interface LocalEntry {
 }
 
 /** The local half of the dual pane. Kept here so both sides read the same shape. */
-export async function listLocal(path: string): Promise<{ path: string; entries: LocalEntry[] }> {
+export async function listLocal(
+  path: string,
+): Promise<{ path: string; entries: LocalEntry[] }> {
   const full = resolve(path || homedir());
   const names = await readdir(full);
 
@@ -236,7 +324,13 @@ export async function listLocal(path: string): Promise<{ path: string; entries: 
 
   const parent = dirname(full);
   if (parent !== full) {
-    entries.unshift({ name: '..', path: parent, directory: true, size: 0, modified: '' });
+    entries.unshift({
+      name: "..",
+      path: parent,
+      directory: true,
+      size: 0,
+      modified: "",
+    });
   }
 
   return { path: full, entries };

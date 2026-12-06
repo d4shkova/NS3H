@@ -25,6 +25,13 @@ describe('algorithm policy', () => {
     expect(hmac.indexOf('hmac-sha2-256-etm@openssh.com')).toBeLessThan(hmac.indexOf('hmac-md5'));
   });
 
+  it('offers every algorithm this build of ssh2 implements', () => {
+    const { dropped } = filterAlgorithms(SUPPORTED as never, FULL_ALGORITHMS);
+    for (const key of ['kex', 'serverHostKey', 'cipher', 'hmac'] as const) {
+      expect(dropped[key]).toEqual([]);
+    }
+  });
+
   it('keeps the legacy rung strictly smaller than the full rung', () => {
     for (const key of ['kex', 'serverHostKey', 'cipher', 'hmac'] as const) {
       expect(LEGACY_ALGORITHMS[key].length).toBeLessThan(FULL_ALGORITHMS[key].length);

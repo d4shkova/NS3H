@@ -178,7 +178,8 @@ export class ScpTransport implements FileTransport {
       await channel.readAck();
 
       let transferred = 0;
-      const source = createReadStream(localPath);
+      // Larger reads than the 64 KB default: fewer, bigger writes into the channel.
+      const source = createReadStream(localPath, { highWaterMark: 256 * 1024 });
       source.on('data', (chunk: Buffer | string) => {
         transferred += chunk.length;
         onProgress({ transferred, total: info.size });

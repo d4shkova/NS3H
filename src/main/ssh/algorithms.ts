@@ -22,6 +22,8 @@ export const FULL_ALGORITHMS: AlgorithmSet = {
     'diffie-hellman-group-exchange-sha256',
     'diffie-hellman-group16-sha512',
     'diffie-hellman-group18-sha512',
+    'diffie-hellman-group17-sha512',
+    'diffie-hellman-group15-sha512',
     'diffie-hellman-group14-sha256',
     'diffie-hellman-group14-sha1',
     'diffie-hellman-group-exchange-sha1',
@@ -38,9 +40,16 @@ export const FULL_ALGORITHMS: AlgorithmSet = {
     'ssh-dss',
   ],
   cipher: [
-    'chacha20-poly1305@openssh.com',
+    // AES-GCM leads: it runs in Node's native crypto (hardware AES on any modern CPU),
+    // while ssh2's ChaCha20-Poly1305 does its Poly1305 half in JavaScript/WASM because
+    // the optional native addon is not shipped. Same security, far less CPU per MB —
+    // which is what caps a transfer over a fast link.
     'aes128-gcm@openssh.com',
     'aes256-gcm@openssh.com',
+    // RFC 5647 names for the same GCM modes, which some non-OpenSSH servers use.
+    'aes128-gcm',
+    'aes256-gcm',
+    'chacha20-poly1305@openssh.com',
     'aes128-ctr',
     'aes192-ctr',
     'aes256-ctr',
@@ -61,6 +70,9 @@ export const FULL_ALGORITHMS: AlgorithmSet = {
     'hmac-sha2-256',
     'hmac-sha2-512',
     'hmac-sha1',
+    'hmac-sha2-256-96',
+    'hmac-sha2-512-96',
+    'hmac-ripemd160',
     'hmac-md5',
     'hmac-sha1-96',
     'hmac-md5-96',
