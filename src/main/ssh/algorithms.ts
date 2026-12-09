@@ -12,6 +12,19 @@ export interface AlgorithmSet {
   hmac: string[];
 }
 
+/**
+ * Implemented by ssh2 but deliberately not offered.
+ *
+ * `aes128-gcm` / `aes256-gcm` are the RFC 5647 names for AES-GCM. RFC 5647 leaves the
+ * MAC negotiation for them ambiguous, and devices that offer these names (seen on
+ * network gear) disagree with ssh2 about it: the cipher is agreed, then every packet
+ * fails with "unable to authenticate data". The `@openssh.com` names, which fixed that
+ * ambiguity, are offered instead, and such a device falls through to AES-CTR.
+ */
+export const WITHHELD = {
+  cipher: ['aes128-gcm', 'aes256-gcm'],
+} as const;
+
 export const FULL_ALGORITHMS: AlgorithmSet = {
   kex: [
     'curve25519-sha256',
@@ -46,9 +59,6 @@ export const FULL_ALGORITHMS: AlgorithmSet = {
     // which is what caps a transfer over a fast link.
     'aes128-gcm@openssh.com',
     'aes256-gcm@openssh.com',
-    // RFC 5647 names for the same GCM modes, which some non-OpenSSH servers use.
-    'aes128-gcm',
-    'aes256-gcm',
     'chacha20-poly1305@openssh.com',
     'aes128-ctr',
     'aes192-ctr',
@@ -87,8 +97,10 @@ export const LEGACY_ALGORITHMS: AlgorithmSet = {
     'diffie-hellman-group1-sha1',
   ],
   serverHostKey: ['ssh-rsa', 'ssh-dss'],
-  cipher: ['aes128-cbc', 'aes256-cbc', '3des-cbc'],
-  hmac: ['hmac-sha1', 'hmac-md5'],
+  // CTR as well as CBC: a device that rejects the full KEXINIT may still have dropped
+  // CBC, and a legacy rung offering only CBC then fails with "no matching cipher".
+  cipher: ['aes128-ctr', 'aes256-ctr', 'aes128-cbc', 'aes256-cbc', '3des-cbc'],
+  hmac: ['hmac-sha2-256', 'hmac-sha1', 'hmac-md5'],
 };
 
 /** The lists a transport actually implements, in the same shape as an AlgorithmSet. */

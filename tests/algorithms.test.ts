@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   FULL_ALGORITHMS,
   LEGACY_ALGORITHMS,
+  WITHHELD,
   describeDropped,
   filterAlgorithms,
 } from '../src/main/ssh/algorithms.js';
@@ -25,11 +26,23 @@ describe('algorithm policy', () => {
     expect(hmac.indexOf('hmac-sha2-256-etm@openssh.com')).toBeLessThan(hmac.indexOf('hmac-md5'));
   });
 
-  it('offers every algorithm this build of ssh2 implements', () => {
+  it('offers every algorithm this build of ssh2 implements, except the withheld ones', () => {
     const { dropped } = filterAlgorithms(SUPPORTED as never, FULL_ALGORITHMS);
-    for (const key of ['kex', 'serverHostKey', 'cipher', 'hmac'] as const) {
+    for (const key of ['kex', 'serverHostKey', 'hmac'] as const) {
       expect(dropped[key]).toEqual([]);
     }
+    expect(dropped.cipher).toEqual([...WITHHELD.cipher]);
+  });
+
+  it('never offers the RFC 5647 GCM names that break on network devices', () => {
+    for (const rung of [FULL_ALGORITHMS, LEGACY_ALGORITHMS]) {
+      expect(rung.cipher).not.toContain('aes128-gcm');
+      expect(rung.cipher).not.toContain('aes256-gcm');
+    }
+  });
+
+  it('lets the legacy rung reach a device that has dropped CBC', () => {
+    expect(LEGACY_ALGORITHMS.cipher).toContain('aes128-ctr');
   });
 
   it('keeps the legacy rung strictly smaller than the full rung', () => {
