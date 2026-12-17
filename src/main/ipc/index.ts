@@ -632,6 +632,11 @@ export function registerIpc(): void {
     },
   );
 
+  handle(IpcChannel.sessionOpenLocal, (event): OpenSessionResult => {
+    const sessionId = managerFor(event.sender).openLocal({ logging: false });
+    return { sessionId, logging: false };
+  });
+
   handle(IpcChannel.sessionReconnect, (event, sessionId: unknown) => {
     managerFor(event.sender).reconnect(requireString(sessionId, 'sessionId'));
   });

@@ -41,7 +41,9 @@ export function noteSessionStatus(sessionId: string, status: SessionStatus): voi
   if (status !== 'closed' && status !== 'error') return;
   if (!established.has(sessionId)) return;
   if (!useConfig.getState().snapshot.settings.autoReconnect) return;
-  if (!useSessions.getState().tabs.some((tab) => tab.id === sessionId)) return;
+  const tab = useSessions.getState().tabs.find((entry) => entry.id === sessionId);
+  // A local shell that ends was exited, not dropped: there is nothing to redial.
+  if (!tab || tab.protocol === 'local') return;
   schedule(sessionId);
 }
 

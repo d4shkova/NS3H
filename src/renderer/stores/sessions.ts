@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import type {
   AuthPromptRequest,
   HostKeyPromptRequest,
-  Protocol,
+  SessionProtocol,
   SessionStatus,
   SshTargetInput,
 } from '@shared/types.js';
@@ -21,7 +21,7 @@ export interface SessionTab {
   port: number;
   username: string;
   status: SessionStatus;
-  protocol: Protocol;
+  protocol: SessionProtocol;
   detail?: string;
   negotiationSummary?: string;
   /** Set once main has the log file open — drives the status bar indicator. */
@@ -52,6 +52,8 @@ interface SessionState {
   connectTelnet: (target: { name: string; address: string; port: number }) => Promise<void>;
   connectSerial: (name: string, config: SerialConfig) => Promise<void>;
   connectHost: (host: Host) => Promise<void>;
+  /** Opens a shell on this computer in a new tab. */
+  connectLocal: () => Promise<void>;
   /**
    * Dials the tab's target again in place. The tab, its terminal and its scrollback are
    * kept — main reuses the session id — so this is both "the link dropped, try again"
@@ -128,6 +130,32 @@ export const useSessions = create<SessionState>((set, get) => ({
             username: '',
             status: 'connecting',
             protocol: 'telnet',
+            logging,
+          },
+        ],
+        activeId: sessionId,
+      }));
+    } catch (cause) {
+      set({ connectError: (cause as Error).message });
+    }
+  },
+
+  connectLocal: async () => {
+    try {
+      const { sessionId, logging } = await window.ns3h.session.openLocal();
+      useConfig.getState().setView({ kind: 'sessions' });
+      set((state) => ({
+        connectError: null,
+        tabs: [
+          ...state.tabs,
+          {
+            id: sessionId,
+            name: 'Terminal',
+            address: 'localhost',
+            port: 0,
+            username: '',
+            status: 'connecting',
+            protocol: 'local',
             logging,
           },
         ],

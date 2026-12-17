@@ -46,27 +46,30 @@ export function SessionOverlays({ showToolbar }: { showToolbar: boolean }): JSX.
         >
           Find
         </button>
-        <button
-          type="button"
-          className={styles.button}
-          disabled={breaking || tab.status !== 'connected'}
-          title={
-            tab.protocol === 'serial'
-              ? 'Assert break for 250 ms — used for Cisco password recovery'
-              : 'Send a break to a console server, which passes it to the serial port ' +
-                'behind it — for ROMMON and password recovery. Ordinary hosts ignore it.'
-          }
-          onClick={async () => {
-            setBreaking(true);
-            try {
-              await sendBreak(tab.id);
-            } finally {
-              setBreaking(false);
+        {/* A shell on this computer has no line to break. */}
+        {tab.protocol !== 'local' && (
+          <button
+            type="button"
+            className={styles.button}
+            disabled={breaking || tab.status !== 'connected'}
+            title={
+              tab.protocol === 'serial'
+                ? 'Assert break for 250 ms — used for Cisco password recovery'
+                : 'Send a break to a console server, which passes it to the serial port ' +
+                  'behind it — for ROMMON and password recovery. Ordinary hosts ignore it.'
             }
-          }}
-        >
-          {breaking ? 'Sending…' : 'Send break'}
-        </button>
+            onClick={async () => {
+              setBreaking(true);
+              try {
+                await sendBreak(tab.id);
+              } finally {
+                setBreaking(false);
+              }
+            }}
+          >
+            {breaking ? 'Sending…' : 'Send break'}
+          </button>
+        )}
         {tab.protocol === 'ssh' && (
           <button
             type="button"

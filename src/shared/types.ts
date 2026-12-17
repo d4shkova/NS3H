@@ -2,6 +2,9 @@
 
 export type Protocol = 'ssh' | 'telnet' | 'serial';
 
+/** What a session can run over: a saved host's protocol, or a shell on this computer. */
+export type SessionProtocol = Protocol | 'local';
+
 export type SshAuth =
   | { kind: 'password'; username: string; password?: string }
   | { kind: 'key'; username: string; keyPath: string; passphrase?: string }
@@ -69,7 +72,7 @@ export interface NegotiatedAlgorithms {
 
 export interface SessionInfo {
   id: string;
-  protocol: Protocol;
+  protocol: SessionProtocol;
   name: string;
   address: string;
   port: number;

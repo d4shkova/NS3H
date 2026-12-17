@@ -15,11 +15,12 @@ files:
   - out/**/*
   - package.json
 
-# serialport ships Node-API prebuilds, so nothing needs rebuilding per platform —
+# serialport and @lydell/node-pty ship Node-API prebuilds, so nothing needs rebuilding per platform —
 # but the binding must not be packed into the asar or the loader cannot find it.
 asarUnpack:
   - node_modules/@serialport/**
   - node_modules/@node-rs/**
+  - node_modules/@lydell/**
 
 npmRebuild: false
 

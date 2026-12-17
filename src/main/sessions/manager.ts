@@ -12,6 +12,7 @@ import { IpcChannel } from '@shared/ipc.js';
 import { SshConnection } from '../ssh/connection.js';
 import { TelnetConnection, type TelnetTarget } from '../telnet/connection.js';
 import { SerialConnection } from '../serial/connection.js';
+import { LocalConnection } from '../local/connection.js';
 import type { SerialConfig } from '@shared/config.js';
 import type { HostKeyIdentity } from '../ssh/fingerprint.js';
 import { KnownHostsStore, verifyHostKey } from '../store/knownHosts.js';
@@ -83,7 +84,8 @@ export interface OpenSshOptions {
 type SessionSpec =
   | { kind: 'ssh'; target: SshTarget; options: OpenSshOptions }
   | { kind: 'telnet'; target: TelnetTarget; options: OpenSshOptions }
-  | { kind: 'serial'; name: string; config: SerialConfig; options: OpenSshOptions };
+  | { kind: 'serial'; name: string; config: SerialConfig; options: OpenSshOptions }
+  | { kind: 'local'; options: OpenSshOptions };
 
 type Pending<T> = { resolve: (value: T) => void };
 
@@ -352,6 +354,75 @@ export class SessionManager {
     connection.open();
   }
 
+  /** A shell on this computer. Not logged unless the toolbar turns it on. */
+  openLocal(options: OpenSshOptions = { logging: false }): string {
+    const sessionId = newId('ses');
+    this.start(sessionId, { kind: 'local', options });
+    return sessionId;
+  }
+
+  private startLocal(sessionId: string, options: OpenSshOptions): void {
+    const info: SessionInfo = {
+      id: sessionId,
+      protocol: 'local',
+      name: 'Terminal',
+      address: 'localhost',
+      port: 0,
+      username: '',
+      status: 'connecting',
+    };
+
+    const token = {};
+    const current = () => this.sessions.get(sessionId)?.token === token;
+
+    const connection = new LocalConnection({
+      onData: (chunk) => {
+        if (!current()) return;
+        this.record(sessionId, chunk);
+        this.emitData(sessionId, chunk);
+      },
+      onConnected: () => {
+        if (!current()) return;
+        info.status = 'connected';
+        this.emit(IpcChannel.sessionStatus, { sessionId, status: 'connected' });
+        void this.startLog(sessionId, options, {
+          name: 'Terminal',
+          address: 'localhost',
+          port: 0,
+          protocol: 'local',
+        });
+      },
+      onClosed: (detail) => {
+        if (!current()) return;
+        info.status = 'closed';
+        this.emit(IpcChannel.sessionStatus, { sessionId, status: 'closed', detail });
+        void this.finish(sessionId);
+      },
+      onError: (detail) => {
+        if (!current()) return;
+        info.status = 'error';
+        this.emit(IpcChannel.sessionStatus, { sessionId, status: 'error', detail });
+        void this.finish(sessionId);
+      },
+      onNotice: (level, text) => {
+        if (!current()) return;
+        this.emit(IpcChannel.sessionNotice, { sessionId, level, text });
+      },
+    });
+
+    this.sessions.set(sessionId, {
+      info,
+      connection,
+      token,
+      log: null,
+      pending: [],
+      logging: options.logging,
+    });
+    this.restoreSize(sessionId);
+    this.emit(IpcChannel.sessionStatus, { sessionId, status: 'connecting' });
+    connection.open();
+  }
+
   /** Records how the session was opened, then opens it. */
   private start(sessionId: string, spec: SessionSpec): void {
     this.specs.set(sessionId, spec);
@@ -364,6 +435,9 @@ export class SessionManager {
         return;
       case 'serial':
         this.startSerial(sessionId, spec.name, spec.config, spec.options);
+        return;
+      case 'local':
+        this.startLocal(sessionId, spec.options);
         return;
     }
   }
