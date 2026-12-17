@@ -63,13 +63,27 @@ export function SessionDock(): JSX.Element {
         // Each pane watches its own box: a split resizes panes independently, and a
         // terminal that is not re-fitted keeps the old column count and wraps.
         const observer = new ResizeObserver(() => terminals.resize(options.id));
+        // The terminal being clicked or typed into is the active session, whatever
+        // dockview reports. Its own group-focus tracking can miss a click into a split
+        // pane, leaving Files, Clear and logging aimed at the last-opened session.
+        const claim = () => {
+          if (useSessions.getState().activeId !== options.id) {
+            useSessions.getState().setActive(options.id);
+          }
+        };
+        element.addEventListener('focusin', claim);
+        element.addEventListener('pointerdown', claim);
         return {
           element,
           init: () => {
             terminals.attach(options.id, element);
             observer.observe(element);
           },
-          dispose: () => observer.disconnect(),
+          dispose: () => {
+            observer.disconnect();
+            element.removeEventListener('focusin', claim);
+            element.removeEventListener('pointerdown', claim);
+          },
         };
       },
     });
