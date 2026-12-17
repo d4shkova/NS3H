@@ -71,6 +71,8 @@ export interface FileTargetInput {
   /** SFTP with key auth. */
   keyPath?: string;
   passphrase?: string;
+  /** SFTP / SCP: sign in with the keys in the running SSH agent. */
+  agent?: boolean;
   /** Reuses a saved credential's secret instead of a typed one. */
   credentialId?: string;
   /** SMB: the share to attach, without the leading `\\host\`. */

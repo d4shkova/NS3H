@@ -57,7 +57,10 @@ interface SessionState {
    * kept — main reuses the session id — so this is both "the link dropped, try again"
    * and "this session is wedged, redial it".
    */
-  reconnect: (sessionId: string) => Promise<void>;
+  reconnect: (sessionId: string, options?: { background?: boolean }) => Promise<void>;
+  /** Whether the find bar is open over the active session. */
+  findOpen: boolean;
+  setFindOpen: (open: boolean) => void;
   sendBreak: (sessionId: string) => Promise<void>;
   /** Starts or stops logging for one session. Returns the state it ended up in. */
   setLogging: (sessionId: string, logging: boolean) => Promise<boolean>;
@@ -98,6 +101,8 @@ export const useSessions = create<SessionState>((set, get) => ({
   hostKeyPrompt: null,
   authPrompts: {},
   connectError: null,
+  findOpen: false,
+  setFindOpen: (findOpen) => set({ findOpen }),
 
   setSection: (section) => set({ section }),
 
@@ -159,7 +164,7 @@ export const useSessions = create<SessionState>((set, get) => ({
     }
   },
 
-  reconnect: async (sessionId) => {
+  reconnect: async (sessionId, options) => {
     if (!get().tabs.some((tab) => tab.id === sessionId)) return;
 
     // Put back to how the tab looked when it was first opened, before main answers: the
@@ -167,7 +172,8 @@ export const useSessions = create<SessionState>((set, get) => ({
     // summary is what lets the new one announce itself in the terminal.
     set((state) => ({
       connectError: null,
-      activeId: sessionId,
+      // An automatic retry leaves the user on whichever tab they are looking at.
+      activeId: options?.background ? state.activeId : sessionId,
       tabs: state.tabs.map((tab) =>
         tab.id === sessionId
           ? {

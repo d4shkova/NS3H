@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { Credential } from '@shared/config.js';
+import type { Credential, CredentialType } from '@shared/config.js';
 import { useConfig } from '@renderer/stores/config.js';
 import styles from './form.module.css';
 import { SecretInput } from './SecretInput.js';
@@ -15,7 +15,7 @@ export function CredentialForm({ credential }: Props): JSX.Element {
   const setView = useConfig((state) => state.setView);
 
   const [name, setName] = useState(credential?.name ?? '');
-  const [type, setType] = useState<'password' | 'key'>(credential?.type ?? 'password');
+  const [type, setType] = useState<CredentialType>(credential?.type ?? 'password');
   const [username, setUsername] = useState(credential?.username ?? '');
   const [keyPath, setKeyPath] = useState(credential?.keyPath ?? '');
   const [secret, setSecret] = useState('');
@@ -43,7 +43,9 @@ export function CredentialForm({ credential }: Props): JSX.Element {
         hasPassphrase: type === 'key' && (secret.length > 0 || (credential?.hasPassphrase ?? false)),
       },
       // Left blank on an edit means "unchanged"; there is no way to read the old one back.
-      secret ? { [type === 'key' ? 'passphrase' : 'password']: secret } : undefined,
+      secret && type !== 'agent'
+        ? { [type === 'key' ? 'passphrase' : 'password']: secret }
+        : undefined,
     );
   };
 
@@ -90,11 +92,16 @@ export function CredentialForm({ credential }: Props): JSX.Element {
           <select
             id="type"
             value={type}
-            onChange={(event) => setType(event.target.value as 'password' | 'key')}
+            onChange={(event) => setType(event.target.value as CredentialType)}
           >
             <option value="password">Password</option>
             <option value="key">SSH key</option>
+            <option value="agent">SSH agent</option>
           </select>,
+          type === 'agent'
+            ? 'Uses the keys loaded in ssh-agent, or Pageant / the OpenSSH agent on Windows. ' +
+                'If none is accepted, the device is asked for a password instead.'
+            : undefined,
         )}
 
         {field(
@@ -120,7 +127,7 @@ export function CredentialForm({ credential }: Props): JSX.Element {
             'The key stays where it is — NS3H never copies key material.',
           )}
 
-        {field(
+        {type !== 'agent' && field(
           'secret',
           type === 'key' ? 'Passphrase' : 'Password',
           <SecretInput

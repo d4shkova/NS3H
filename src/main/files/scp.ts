@@ -164,7 +164,7 @@ export class ScpTransport implements FileTransport {
   ): Promise<string> {
     const info = await stat(localPath);
     if (info.isDirectory()) {
-      throw new Error('Directories cannot be transferred yet — send individual files.');
+      throw new Error('Folders can only be transferred over SFTP — send individual files here.');
     }
 
     const name = basename(localPath);
@@ -178,7 +178,8 @@ export class ScpTransport implements FileTransport {
       await channel.readAck();
 
       let transferred = 0;
-      const source = createReadStream(localPath);
+      // Larger reads than the 64 KB default: fewer, bigger writes into the channel.
+      const source = createReadStream(localPath, { highWaterMark: 256 * 1024 });
       source.on('data', (chunk: Buffer | string) => {
         transferred += chunk.length;
         onProgress({ transferred, total: info.size });

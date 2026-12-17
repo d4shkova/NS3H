@@ -118,6 +118,13 @@ export interface Ns3hApi {
     remoteHome(connectionId: string): Promise<string>;
     remoteList(connectionId: string, path: string): Promise<RemoteEntry[]>;
     localList(path: string): Promise<{ path: string; entries: LocalEntry[] }>;
+    /** `name` is a name, not a path: the entry keeps the directory it is in. */
+    localRename(path: string, name: string): Promise<void>;
+    /** Moves the file or folder to the system's Trash / Recycle Bin. */
+    localDelete(path: string): Promise<void>;
+    localMkdir(parent: string, name: string): Promise<void>;
+    /** Opens a local file with its default application. */
+    localOpen(path: string): Promise<void>;
     download(connectionId: string, remotePath: string, localDirectory: string): Promise<string>;
     upload(connectionId: string, localPath: string, remoteDirectory: string): Promise<string>;
     chooseDirectory(): Promise<string | null>;

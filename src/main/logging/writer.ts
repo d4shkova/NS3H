@@ -82,6 +82,8 @@ export class SessionLogWriter {
   private queue: Promise<void> = Promise.resolve();
   private closed = false;
   private failed: Error | null = null;
+  /** Told once, the first time a write fails, so the session can say logging stopped. */
+  onError: ((error: Error) => void) | null = null;
 
   private constructor(
     readonly path: string,
@@ -125,8 +127,10 @@ export class SessionLogWriter {
       try {
         await appendFile(this.path, pending, 'utf8');
       } catch (error) {
+        const first = this.failed === null;
         this.failed = error as Error;
         console.error(`NS3H: could not write ${this.path}:`, error);
+        if (first) this.onError?.(error as Error);
       }
     });
     return this.queue;

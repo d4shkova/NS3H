@@ -1,6 +1,7 @@
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import type { Client as SshClient, ClientChannel, ConnectConfig, SFTPWrapper } from 'ssh2';
-import { sshClientClass, supportedAlgorithms } from './ssh2.js';
+import { sendChannelBreak, sshClientClass, supportedAlgorithms } from './ssh2.js';
 import type { NegotiatedAlgorithms, NoticeLevel, SshAuth, SshTarget } from '@shared/types.js';
 import {
   FULL_ALGORITHMS,
@@ -12,6 +13,27 @@ import {
 import { classifySshError, explainNetworkError, explainSftpRefusal } from './errors.js';
 import { identifyHostKey, type HostKeyIdentity } from './fingerprint.js';
 import { collectRemoteOffer, describeRemoteOffer, type RemoteOffer } from './handshakeLog.js';
+
+class AgentMissing extends Error {}
+
+const WINDOWS_OPENSSH_AGENT = '\\\\.\\pipe\\openssh-ssh-agent';
+
+/**
+ * Where the running SSH agent listens, or null when there is none.
+ *
+ * `SSH_AUTH_SOCK` first, everywhere — macOS sets it for GUI apps through launchd, and a
+ * Linux desktop session normally has it. On Windows, the built-in OpenSSH agent's named
+ * pipe when that service is running, otherwise Pageant (PuTTY's agent), which ssh2 talks
+ * to by name.
+ */
+export function agentSocket(): string | null {
+  const fromEnvironment = process.env.SSH_AUTH_SOCK;
+  if (fromEnvironment) return fromEnvironment;
+  if (process.platform === 'win32') {
+    return existsSync(WINDOWS_OPENSSH_AGENT) ? WINDOWS_OPENSSH_AGENT : 'pageant';
+  }
+  return null;
+}
 
 /** §3.7 — SSH keepalive. */
 const KEEPALIVE_INTERVAL_MS = 30_000;
@@ -25,8 +47,14 @@ export interface SshCallbacks {
   onClosed(detail: string): void;
   onError(detail: string): void;
   onNotice(level: NoticeLevel, text: string): void;
-  /** Resolves true when the user trusts the key. Persisting it is the caller's job. */
-  verifyHostKey(identity: HostKeyIdentity): Promise<boolean>;
+  /**
+   * Resolves true when the user trusts the key. Persisting it is the caller's job.
+   * `endpoint` is whose key it is — the target's, or a jump host's on the way to it.
+   */
+  verifyHostKey(
+    identity: HostKeyIdentity,
+    endpoint: { address: string; port: number },
+  ): Promise<boolean>;
   promptAuth(request: {
     title: string;
     instructions?: string;
@@ -58,6 +86,8 @@ export class SshConnection {
   private promptedSecret: string | null = null;
   private cols = 80;
   private rows = 24;
+  /** The connection to the jump host, when there is one; see `SshTarget.via`. */
+  private jump: SshConnection | null = null;
 
   constructor(
     private readonly target: SshTarget,
@@ -77,6 +107,15 @@ export class SshConnection {
 
   async open(): Promise<void> {
     let authAttempts = 0;
+
+    if (this.target.via) {
+      try {
+        await this.openJump(this.target.via);
+      } catch (error) {
+        this.callbacks.onError((error as Error).message);
+        return;
+      }
+    }
 
     for (const [index, rung] of LADDER.entries()) {
       if (this.disposed) return;
@@ -194,6 +233,15 @@ export class SshConnection {
     });
   }
 
+  /**
+   * A break, for a console server that passes it on to the serial port it fronts.
+   * Ordinary SSH servers ignore the request, which is harmless.
+   */
+  async sendBreak(): Promise<void> {
+    if (!this.stream) throw new Error('The session is not connected.');
+    sendChannelBreak(this.stream, 500);
+  }
+
   resize(cols: number, rows: number): void {
     this.cols = cols;
     this.rows = rows;
@@ -204,6 +252,78 @@ export class SshConnection {
     this.disposed = true;
     this.stream?.end();
     this.client?.end();
+    this.jump?.close();
+  }
+
+  /**
+   * Connects to the jump host first, through the same ladder, host-key check and auth
+   * prompts as any other connection — its prompts are labelled with its name, so it is
+   * clear which device is asking.
+   */
+  private openJump(via: SshTarget): Promise<void> {
+    return new Promise((resolveJump, reject) => {
+      let settled = false;
+      const label = via.name || via.address;
+      const jump = new SshConnection(
+        via,
+        {
+          onData: () => {},
+          onConnected: () => {
+            settled = true;
+            this.callbacks.onNotice('info', `Connected to jump host ${label}.`);
+            resolveJump();
+          },
+          onClosed: (detail) => {
+            if (!settled) {
+              settled = true;
+              reject(new Error(`Jump host ${label}: ${detail}`));
+            }
+            // Once the target is up, its own connection rides on this one and reports the
+            // drop itself.
+          },
+          onError: (detail) => {
+            if (settled) return;
+            settled = true;
+            reject(new Error(`Could not reach the jump host ${label}.\n${detail}`));
+          },
+          onNotice: (level, text) => this.callbacks.onNotice(level, `[${label}] ${text}`),
+          verifyHostKey: (identity, endpoint) => this.callbacks.verifyHostKey(identity, endpoint),
+          promptAuth: (request) =>
+            this.callbacks.promptAuth({ ...request, title: `${label}: ${request.title}` }),
+        },
+        { shell: false },
+      );
+      this.jump = jump;
+      void jump.open().then(() => {
+        // `open` returns without having called back when it was closed under it.
+        if (!settled) {
+          settled = true;
+          reject(new Error(`The connection to the jump host ${label} was closed.`));
+        }
+      });
+    });
+  }
+
+  /** A TCP stream to `address:port`, opened from the far side of this connection. */
+  forwardOut(address: string, port: number): Promise<ClientChannel> {
+    return new Promise((resolveStream, reject) => {
+      if (!this.client) {
+        reject(new Error('The jump host is not connected.'));
+        return;
+      }
+      this.client.forwardOut('127.0.0.1', 0, address, port, (error, stream) => {
+        if (error) {
+          reject(
+            new Error(
+              `The jump host could not open a connection to ${address}:${port}: ` +
+                `${error.message}. It may not allow TCP forwarding, or cannot reach that address.`,
+            ),
+          );
+          return;
+        }
+        resolveStream(stream);
+      });
+    });
   }
 
   private formatLadderFailure(message: string, offer: RemoteOffer): string {
@@ -253,7 +373,6 @@ export class SshConnection {
       tryKeyboard: true,
       keepaliveInterval: KEEPALIVE_INTERVAL_MS,
       keepaliveCountMax: KEEPALIVE_COUNT_MAX,
-      readyTimeout: HANDSHAKE_TIMEOUT_MS,
       algorithms: {
         kex: algorithms.kex as never,
         serverHostKey: algorithms.serverHostKey as never,
@@ -270,6 +389,15 @@ export class SshConnection {
     } else if (auth.kind === 'password') {
       const password = this.promptedSecret ?? auth.password;
       if (password) config.password = password;
+    } else if (auth.kind === 'agent') {
+      const agent = agentSocket();
+      if (!agent) {
+        throw new AgentMissing(
+          'No SSH agent is running. Start ssh-agent (or Pageant on Windows) and load a key.',
+        );
+      }
+      config.agent = agent;
+      if (this.promptedSecret) config.password = this.promptedSecret;
     } else if (this.promptedSecret) {
       config.password = this.promptedSecret;
     }
@@ -282,10 +410,24 @@ export class SshConnection {
     try {
       config = await this.buildConfig(algorithms);
     } catch (error) {
+      if (error instanceof AgentMissing) return { kind: 'aborted', detail: error.message };
       return {
         kind: 'aborted',
         detail: `Could not read the private key: ${(error as Error).message}`,
       };
+    }
+
+    // Through the jump host: each attempt gets a fresh forwarded stream, since a
+    // failed handshake closes the one it ran on.
+    if (this.jump) {
+      try {
+        config.sock = (await this.jump.forwardOut(
+          this.target.address,
+          this.target.port,
+        )) as unknown as ConnectConfig['sock'];
+      } catch (error) {
+        return { kind: 'aborted', detail: (error as Error).message };
+      }
     }
 
     const client = new (sshClientClass())();
@@ -295,10 +437,34 @@ export class SshConnection {
     let handshakeCompleted = false;
     let settled = false;
 
+    /**
+     * The handshake timeout is NS3H's own rather than ssh2's, because ssh2's keeps running
+     * while the user reads a host key fingerprint or types a TACACS password — anyone who
+     * took longer than twenty seconds over either had the connection fail under them. It
+     * is paused for exactly as long as the app is waiting on the user.
+     */
+    let handshakeTimer: NodeJS.Timeout | null = null;
+    const pauseTimeout = () => {
+      if (handshakeTimer) clearTimeout(handshakeTimer);
+      handshakeTimer = null;
+    };
+    const resumeTimeout = () => {
+      pauseTimeout();
+      if (settled) return;
+      handshakeTimer = setTimeout(() => {
+        const error = Object.assign(new Error('Timed out while waiting for handshake'), {
+          level: 'client-timeout',
+        });
+        client.emit('error', error);
+        client.end();
+      }, HANDSHAKE_TIMEOUT_MS);
+    };
+
     return new Promise<AttemptOutcome>((resolve) => {
       const finish = (outcome: AttemptOutcome) => {
         if (settled) return;
         settled = true;
+        pauseTimeout();
         if (outcome.kind !== 'ready') client.end();
         resolve(outcome);
       };
@@ -316,6 +482,7 @@ export class SshConnection {
       });
 
       client.on('keyboard-interactive', (name, instructions, _lang, prompts, finishAuth) => {
+        pauseTimeout();
         void this.callbacks
           .promptAuth({
             title: name || 'Keyboard-interactive authentication',
@@ -329,6 +496,7 @@ export class SshConnection {
             })),
           })
           .then((responses) => {
+            resumeTimeout();
             if (responses === null) {
               finish({ kind: 'aborted', detail: 'Authentication cancelled.' });
               return;
@@ -338,6 +506,7 @@ export class SshConnection {
       });
 
       client.on('ready', () => {
+        pauseTimeout();
         if (this.options.shell === false) {
           if (this.negotiation) this.callbacks.onConnected(this.negotiation);
           finish({ kind: 'ready' });
@@ -396,8 +565,10 @@ export class SshConnection {
         });
       });
 
+      resumeTimeout();
       client.connect({
         ...config,
+        readyTimeout: 0,
         debug: (line: string) => collectRemoteOffer(offer, line),
         hostVerifier: (keyBlob: Buffer, callback: (ok: boolean) => void) => {
           const identity = identifyHostKey(keyBlob);
@@ -411,7 +582,10 @@ export class SshConnection {
             hostKeyType: identity.keyType,
             fingerprint: identity.fingerprint,
           } as NegotiatedAlgorithms;
-          void this.callbacks.verifyHostKey(identity).then((accepted) => {
+          const endpoint = { address: this.target.address, port: this.target.port };
+          pauseTimeout();
+          void this.callbacks.verifyHostKey(identity, endpoint).then((accepted) => {
+            resumeTimeout();
             if (!accepted) {
               finish({ kind: 'aborted', detail: 'Host key rejected — connection aborted.' });
             }

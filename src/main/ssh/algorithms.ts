@@ -12,6 +12,19 @@ export interface AlgorithmSet {
   hmac: string[];
 }
 
+/**
+ * Implemented by ssh2 but deliberately not offered.
+ *
+ * `aes128-gcm` / `aes256-gcm` are the RFC 5647 names for AES-GCM. RFC 5647 leaves the
+ * MAC negotiation for them ambiguous, and devices that offer these names (seen on
+ * network gear) disagree with ssh2 about it: the cipher is agreed, then every packet
+ * fails with "unable to authenticate data". The `@openssh.com` names, which fixed that
+ * ambiguity, are offered instead, and such a device falls through to AES-CTR.
+ */
+export const WITHHELD = {
+  cipher: ['aes128-gcm', 'aes256-gcm'],
+} as const;
+
 export const FULL_ALGORITHMS: AlgorithmSet = {
   kex: [
     'curve25519-sha256',
@@ -22,6 +35,8 @@ export const FULL_ALGORITHMS: AlgorithmSet = {
     'diffie-hellman-group-exchange-sha256',
     'diffie-hellman-group16-sha512',
     'diffie-hellman-group18-sha512',
+    'diffie-hellman-group17-sha512',
+    'diffie-hellman-group15-sha512',
     'diffie-hellman-group14-sha256',
     'diffie-hellman-group14-sha1',
     'diffie-hellman-group-exchange-sha1',
@@ -38,9 +53,13 @@ export const FULL_ALGORITHMS: AlgorithmSet = {
     'ssh-dss',
   ],
   cipher: [
-    'chacha20-poly1305@openssh.com',
+    // AES-GCM leads: it runs in Node's native crypto (hardware AES on any modern CPU),
+    // while ssh2's ChaCha20-Poly1305 does its Poly1305 half in JavaScript/WASM because
+    // the optional native addon is not shipped. Same security, far less CPU per MB —
+    // which is what caps a transfer over a fast link.
     'aes128-gcm@openssh.com',
     'aes256-gcm@openssh.com',
+    'chacha20-poly1305@openssh.com',
     'aes128-ctr',
     'aes192-ctr',
     'aes256-ctr',
@@ -61,6 +80,9 @@ export const FULL_ALGORITHMS: AlgorithmSet = {
     'hmac-sha2-256',
     'hmac-sha2-512',
     'hmac-sha1',
+    'hmac-sha2-256-96',
+    'hmac-sha2-512-96',
+    'hmac-ripemd160',
     'hmac-md5',
     'hmac-sha1-96',
     'hmac-md5-96',
@@ -75,8 +97,10 @@ export const LEGACY_ALGORITHMS: AlgorithmSet = {
     'diffie-hellman-group1-sha1',
   ],
   serverHostKey: ['ssh-rsa', 'ssh-dss'],
-  cipher: ['aes128-cbc', 'aes256-cbc', '3des-cbc'],
-  hmac: ['hmac-sha1', 'hmac-md5'],
+  // CTR as well as CBC: a device that rejects the full KEXINIT may still have dropped
+  // CBC, and a legacy rung offering only CBC then fails with "no matching cipher".
+  cipher: ['aes128-ctr', 'aes256-ctr', 'aes128-cbc', 'aes256-cbc', '3des-cbc'],
+  hmac: ['hmac-sha2-256', 'hmac-sha1', 'hmac-md5'],
 };
 
 /** The lists a transport actually implements, in the same shape as an AlgorithmSet. */

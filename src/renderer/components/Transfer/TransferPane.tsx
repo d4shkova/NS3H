@@ -48,6 +48,14 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
   const [menu, setMenu] = useState<FileMenuState | null>(null);
   const [dialog, setDialog] = useState<FileDialogState | null>(null);
   /**
+   * The one highlighted row, on either side. Its actions are laid out as buttons under
+   * the panes — the same list the right-click menu offers, without having to know to
+   * right-click.
+   */
+  const [selected, setSelected] = useState<{ side: 'local' | 'remote'; path: string } | null>(
+    null,
+  );
+  /**
    * What this connection can do beyond listing and transferring. Nothing until the far
    * end has answered, so a menu opened in that moment offers only what always works.
    */
@@ -163,7 +171,46 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
     };
   }, [sourceId]);
 
-  const download = async (entry: RemoteEntry) => {
+  /** Whole folders go over SFTP only: SCP and SMB here move one file at a time. */
+  const foldersSupported = tab.protocol === 'sftp' && !(tab.kind === 'session' && tab.mode === 'scp');
+
+  /**
+   * Asks before a transfer replaces something already there. Only what the panes are
+   * showing can be checked, which is exactly where the transfer is going.
+   */
+  const confirmOverwrite = (names: string[], where: string, run: () => void) => {
+    if (names.length === 0) {
+      run();
+      return;
+    }
+    const list = names.length <= 5 ? names.join(', ') : `${names.slice(0, 5).join(', ')} and ${names.length - 5} more`;
+    setDialog({
+      title: names.length === 1 ? `Replace ${names[0]}?` : `Replace ${names.length} items?`,
+      body:
+        `${list} already ${names.length === 1 ? 'exists' : 'exist'} in ${where}. ` +
+        `Replacing overwrites ${names.length === 1 ? 'it' : 'them'} — a folder is merged ` +
+        'file by file.',
+      confirmLabel: 'Replace',
+      danger: true,
+      onConfirm: async () => run(),
+    });
+  };
+
+  const download = (entry: RemoteEntry) => {
+    const clash = local.entries.some((existing) => existing.name === entry.name);
+    confirmOverwrite(clash ? [entry.name] : [], local.path, () => void downloadNow(entry));
+  };
+
+  const uploadPaths = (paths: string[]) => {
+    if (paths.length === 0 || !tab.path) return;
+    const names = paths.map((path) => path.split(/[\\/]/).pop() ?? path);
+    const clashes = tab.browsable
+      ? names.filter((name) => remote.some((existing) => existing.name === name))
+      : [];
+    confirmOverwrite(clashes, tab.path, () => void uploadNow(paths));
+  };
+
+  const downloadNow = async (entry: RemoteEntry) => {
     started();
     setError(null);
     try {
@@ -180,8 +227,7 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
    * progress strip holds a handful of rows, and a device being handed four firmware
    * images at once is not faster for it.
    */
-  const uploadPaths = async (paths: string[]) => {
-    if (paths.length === 0 || !tab.path) return;
+  const uploadNow = async (paths: string[]) => {
     started();
     setError(null);
     const failures: string[] = [];
@@ -221,7 +267,7 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
       return;
     }
 
-    await uploadPaths(paths);
+    uploadPaths(paths);
   };
 
   const refreshRemote = () => {
@@ -291,35 +337,47 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
       onConfirm: (name) => operate(() => window.ns3h.transfer.mkdir(sourceId, tab.path, name)),
     });
 
+  /** What can be done to one entry on the device side. */
+  const remoteEntryItems = (entry: RemoteEntry): FileMenuItem[] => {
+    const items: FileMenuItem[] = [];
+    if (entry.directory) {
+      items.push({ label: 'Open', onSelect: () => void loadRemote(entry.path) });
+      if (foldersSupported) {
+        items.push({
+          label: 'Download folder to this computer',
+          disabled: busy,
+          onSelect: () => download(entry),
+        });
+      }
+    } else {
+      items.push({
+        label: 'Download to this computer',
+        disabled: busy,
+        onSelect: () => download(entry),
+      });
+    }
+    if (can.rename) items.push({ label: 'Rename…', onSelect: () => renameEntry(entry) });
+    if (can.chmod) {
+      items.push({ label: 'Change permissions…', onSelect: () => chmodEntry(entry) });
+    }
+    if (can.remove) {
+      items.push({ label: 'Delete…', danger: true, onSelect: () => deleteEntry(entry) });
+    }
+    items.push({
+      label: 'Copy path',
+      separated: true,
+      onSelect: () => void window.ns3h.clipboard.write(entry.path),
+    });
+    return items;
+  };
+
   /** The menu for a row on the device side, or for the empty space around the rows. */
   const remoteMenu = (event: React.MouseEvent, entry?: RemoteEntry) => {
     event.preventDefault();
     event.stopPropagation();
+    if (entry) setSelected({ side: 'remote', path: entry.path });
 
-    const items: FileMenuItem[] = [];
-    if (entry) {
-      if (entry.directory) {
-        items.push({ label: 'Open', onSelect: () => void loadRemote(entry.path) });
-      } else {
-        items.push({
-          label: 'Download to this computer',
-          disabled: busy,
-          onSelect: () => void download(entry),
-        });
-      }
-      if (can.rename) items.push({ label: 'Rename…', onSelect: () => renameEntry(entry) });
-      if (can.chmod) {
-        items.push({ label: 'Change permissions…', onSelect: () => chmodEntry(entry) });
-      }
-      if (can.remove) {
-        items.push({ label: 'Delete…', danger: true, onSelect: () => deleteEntry(entry) });
-      }
-      items.push({
-        label: 'Copy path',
-        separated: true,
-        onSelect: () => void window.ns3h.clipboard.write(entry.path),
-      });
-    }
+    const items: FileMenuItem[] = entry ? remoteEntryItems(entry) : [];
 
     // Not on a side that cannot be listed: SCP reports these because it has a shell to
     // run them in, and a device with no `ls` has none of the rest of them either.
@@ -330,46 +388,133 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
     setMenu({ x: event.clientX, y: event.clientY, subject: entry?.path ?? tab.path, items });
   };
 
-  /** The same, for this computer. Nothing here changes a local file; it only sends one. */
+  const refreshLocal = () => void loadLocal(local.path);
+
+  /** Runs one operation on this computer and reloads its pane. Failures stay in the dialog. */
+  const operateLocal = async (run: () => Promise<void>) => {
+    await run();
+    refreshLocal();
+  };
+
+  const renameLocal = (entry: LocalEntry) =>
+    setDialog({
+      title: `Rename ${entry.name}`,
+      input: {
+        label: 'New name',
+        value: entry.name,
+        validate: nameProblem,
+        hint: 'The entry keeps the folder it is in.',
+      },
+      confirmLabel: 'Rename',
+      onConfirm: (name) => operateLocal(() => window.ns3h.transfer.localRename(entry.path, name)),
+    });
+
+  const deleteLocal = (entry: LocalEntry) =>
+    setDialog({
+      title: `Delete ${entry.name}?`,
+      body: `${entry.path} is moved to the Trash (Recycle Bin on Windows)${
+        entry.directory ? ', along with everything inside it' : ''
+      }. It can be restored from there.`,
+      confirmLabel: 'Move to Trash',
+      danger: true,
+      onConfirm: () => operateLocal(() => window.ns3h.transfer.localDelete(entry.path)),
+    });
+
+  const newLocalFolder = () =>
+    setDialog({
+      title: 'New folder',
+      body: `Created in ${local.path}.`,
+      input: { label: 'Name', value: '', validate: nameProblem },
+      confirmLabel: 'Create',
+      onConfirm: (name) => operateLocal(() => window.ns3h.transfer.localMkdir(local.path, name)),
+    });
+
+  /** What can be done to one entry on this computer. */
+  const localEntryItems = (entry: LocalEntry): FileMenuItem[] => {
+    const items: FileMenuItem[] = [];
+    // `..` is the way up, not a real entry: it can be opened and nothing else.
+    if (entry.name === '..') {
+      items.push({ label: 'Open', onSelect: () => void loadLocal(entry.path) });
+      return items;
+    }
+    if (entry.directory) {
+      items.push({ label: 'Open', onSelect: () => void loadLocal(entry.path) });
+      if (foldersSupported) {
+        items.push({
+          label: `Upload folder to ${tab.path || 'the device'}`,
+          disabled: busy || !tab.path,
+          onSelect: () => uploadPaths([entry.path]),
+        });
+      }
+    } else {
+      items.push({
+        label: `Upload to ${tab.path || 'the device'}`,
+        disabled: busy || !tab.path,
+        onSelect: () => uploadPaths([entry.path]),
+      });
+      items.push({
+        label: 'Open with default app',
+        onSelect: () =>
+          void window.ns3h.transfer
+            .localOpen(entry.path)
+            .catch((cause: Error) => setError(cause.message)),
+      });
+    }
+    items.push({ label: 'Rename…', onSelect: () => renameLocal(entry) });
+    items.push({ label: 'Delete…', danger: true, onSelect: () => deleteLocal(entry) });
+    items.push({
+      label: 'Show in file manager',
+      separated: true,
+      onSelect: () => void window.ns3h.shell.reveal(entry.path),
+    });
+    items.push({
+      label: 'Copy path',
+      onSelect: () => void window.ns3h.clipboard.write(entry.path),
+    });
+    return items;
+  };
+
+  /** The same, for this computer. */
   const localMenu = (event: React.MouseEvent, entry?: LocalEntry) => {
     event.preventDefault();
     event.stopPropagation();
+    if (entry) setSelected({ side: 'local', path: entry.path });
 
-    const items: FileMenuItem[] = [];
-    if (entry) {
-      if (entry.directory) {
-        items.push({ label: 'Open', onSelect: () => void loadLocal(entry.path) });
-      } else {
-        items.push({
-          label: `Upload to ${tab.path || 'the device'}`,
-          disabled: busy || !tab.path,
-          onSelect: () => void uploadPaths([entry.path]),
-        });
-      }
-      items.push({
-        label: 'Show in file manager',
-        separated: true,
-        onSelect: () => void window.ns3h.shell.reveal(entry.path),
-      });
-      items.push({
-        label: 'Copy path',
-        onSelect: () => void window.ns3h.clipboard.write(entry.path),
-      });
-    }
+    const items: FileMenuItem[] = entry ? localEntryItems(entry) : [];
+    if (!entry) items.push({ label: 'New folder…', onSelect: newLocalFolder });
 
     items.push({
       label: 'Change directory…',
-      separated: !entry,
+      separated: true,
       onSelect: () => {
         void window.ns3h.transfer.chooseDirectory().then((chosen) => {
           if (chosen) void loadLocal(chosen);
         });
       },
     });
-    items.push({ label: 'Refresh', onSelect: () => void loadLocal(local.path) });
+    items.push({ label: 'Refresh', onSelect: refreshLocal });
 
     setMenu({ x: event.clientX, y: event.clientY, subject: entry?.path ?? local.path, items });
   };
+
+  const selectedLocal =
+    selected?.side === 'local'
+      ? local.entries.find((entry) => entry.path === selected.path)
+      : undefined;
+  const selectedRemote =
+    selected?.side === 'remote' ? remote.find((entry) => entry.path === selected.path) : undefined;
+  const selectedName = selectedLocal?.name ?? selectedRemote?.name;
+  const selectedItems = selectedLocal
+    ? localEntryItems(selectedLocal)
+    : selectedRemote
+      ? remoteEntryItems(selectedRemote)
+      : [];
+
+  const localUp = () => {
+    const parent = local.entries.find((entry) => entry.name === '..');
+    if (parent) void loadLocal(parent.path);
+  };
+  const remoteUp = () => void loadRemote(tab.path.replace(/\/[^/]+\/?$/, '') || '/');
 
   return (
     <>
@@ -397,28 +542,55 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
         <section className={styles.pane}>
           <header className={styles.paneHead}>
             <span className={styles.paneTitle}>This computer</span>
-            <span className={styles.paneHint}>Right-click for options</span>
+            <span className={styles.paneHint}>Click a file for options</span>
+            <span className={styles.headButtons}>
+              <button type="button" onClick={newLocalFolder} disabled={!local.path}>
+                New folder
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const chosen = await window.ns3h.transfer.chooseDirectory();
+                  if (chosen) void loadLocal(chosen);
+                }}
+              >
+                Change
+              </button>
+            </span>
+          </header>
+          <div className={styles.pathRow}>
             <button
               type="button"
-              onClick={async () => {
-                const chosen = await window.ns3h.transfer.chooseDirectory();
-                if (chosen) void loadLocal(chosen);
-              }}
+              className={styles.upButton}
+              disabled={!local.entries.some((entry) => entry.name === '..')}
+              onClick={localUp}
+              title="Go up one folder"
             >
-              Change
+              ↑ Up
             </button>
-          </header>
-          <div className={styles.path}>{local.path}</div>
+            <div className={styles.path} title={local.path}>
+              {local.path}
+            </div>
+          </div>
           {/* The empty space below the rows carries the pane's own menu, so a directory
               with nothing in it is not a dead end. */}
-          <div className={styles.list} onContextMenu={(event) => localMenu(event)}>
+          <div
+            className={styles.list}
+            onContextMenu={(event) => localMenu(event)}
+            onClick={(event) => {
+              if (event.target === event.currentTarget) setSelected(null);
+            }}
+          >
             {local.entries.map((entry) => (
               <div
                 key={entry.path}
-                className={styles.row}
+                className={`${styles.row} ${
+                  selectedLocal?.path === entry.path ? styles.rowSelected : ''
+                }`}
+                onClick={() => setSelected({ side: 'local', path: entry.path })}
                 onContextMenu={(event) => localMenu(event, entry)}
                 onDoubleClick={() =>
-                  entry.directory ? void loadLocal(entry.path) : void uploadPaths([entry.path])
+                  entry.directory ? void loadLocal(entry.path) : uploadPaths([entry.path])
                 }
                 title={
                   entry.directory ? 'Double-click to open' : `Double-click to upload to ${tab.path}`
@@ -457,16 +629,32 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
             <span className={styles.paneTitle}>
               {tab.kind === 'standalone' ? 'Remote' : 'Device'}
             </span>
-            <span className={styles.paneHint}>Right-click for options</span>
+            <span className={styles.paneHint}>Click a file for options</span>
+            <span className={styles.headButtons}>
+              {can.mkdir && tab.browsable && tab.path !== '' && (
+                <button type="button" onClick={newFolder}>
+                  New folder
+                </button>
+              )}
+              <button type="button" onClick={refreshRemote} disabled={!tab.path}>
+                Refresh
+              </button>
+            </span>
+          </header>
+          <div className={styles.pathRow}>
             <button
               type="button"
+              className={styles.upButton}
               disabled={!tab.browsable || !tab.path || tab.path === '/'}
-              onClick={() => void loadRemote(tab.path.replace(/\/[^/]+\/?$/, '') || '/')}
+              onClick={remoteUp}
+              title="Go up one folder"
             >
-              Up
+              ↑ Up
             </button>
-          </header>
-          <div className={styles.path}>{tab.path || '…'}</div>
+            <div className={styles.path} title={tab.path}>
+              {tab.path || '…'}
+            </div>
+          </div>
 
           {dropping && (
             <div className={styles.dropHint} aria-hidden="true">
@@ -521,14 +709,23 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
             </div>
           )}
 
-          <div className={styles.list} onContextMenu={(event) => remoteMenu(event)}>
+          <div
+            className={styles.list}
+            onContextMenu={(event) => remoteMenu(event)}
+            onClick={(event) => {
+              if (event.target === event.currentTarget) setSelected(null);
+            }}
+          >
             {remote.map((entry) => (
               <div
                 key={entry.path}
-                className={styles.row}
+                className={`${styles.row} ${
+                  selectedRemote?.path === entry.path ? styles.rowSelected : ''
+                }`}
+                onClick={() => setSelected({ side: 'remote', path: entry.path })}
                 onContextMenu={(event) => remoteMenu(event, entry)}
                 onDoubleClick={() =>
-                  entry.directory ? void loadRemote(entry.path) : void download(entry)
+                  entry.directory ? void loadRemote(entry.path) : download(entry)
                 }
                 title={
                   entry.directory
@@ -549,6 +746,38 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
           </div>
         </section>
       </div>
+
+      {selectedName && (
+        <div className={styles.actions} role="toolbar" aria-label={`Actions for ${selectedName}`}>
+          <span className={styles.actionsSubject}>
+            {selectedLocal ? 'This computer' : tab.kind === 'standalone' ? 'Remote' : 'Device'}
+            {' · '}
+            <strong>{selectedName}</strong>
+          </span>
+          <div className={styles.actionButtons}>
+            {selectedItems.map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                disabled={item.disabled}
+                className={item.danger ? styles.actionDanger : undefined}
+                onClick={item.onSelect}
+              >
+                {item.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              className={styles.actionClose}
+              onClick={() => setSelected(null)}
+              title="Clear the selection"
+              aria-label="Clear the selection"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
 
       {menu && <FileMenu menu={menu} onDismiss={() => setMenu(null)} />}
       {dialog && <FileDialog dialog={dialog} onClose={() => setDialog(null)} />}
