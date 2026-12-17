@@ -6,7 +6,8 @@ export function normaliseCredential(raw: unknown): Credential | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const credential = raw as Partial<Credential>;
   if (typeof credential.id !== 'string' || credential.id.length === 0) return null;
-  const type = credential.type === 'key' ? 'key' : 'password';
+  const type =
+    credential.type === 'key' || credential.type === 'agent' ? credential.type : 'password';
   return {
     id: credential.id,
     name: typeof credential.name === 'string' ? credential.name : credential.id,

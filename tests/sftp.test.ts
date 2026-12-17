@@ -64,10 +64,17 @@ describe('the local pane', () => {
     expect(entries.find((entry) => entry.name === 'archive.tar')?.size).toBe(2048);
   });
 
-  it('skips entries it cannot stat rather than failing the listing', async () => {
+  it('skips entries it cannot stat rather than failing the listing', async (context) => {
     // A broken symlink stats as ENOENT — common in a home directory.
     const { symlink } = await import('node:fs/promises');
-    await symlink(join(root, 'gone'), join(root, 'dangling'));
+    try {
+      await symlink(join(root, 'gone'), join(root, 'dangling'));
+    } catch (error) {
+      // Windows only lets an administrator, or Developer Mode, make a symlink. That is
+      // the test machine's setting, not a fault in the listing, so the test stands aside.
+      if ((error as NodeJS.ErrnoException).code === 'EPERM') context.skip();
+      throw error;
+    }
 
     const { entries } = await listLocal(root);
     expect(entries.map((entry) => entry.name)).not.toContain('dangling');

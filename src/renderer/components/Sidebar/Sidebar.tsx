@@ -16,6 +16,7 @@ const SECTIONS: { key: SidebarSection; label: string; icon: string }[] = [
 export function Sidebar(): JSX.Element {
   const section = useSessions((state) => state.section);
   const openSection = useSessions((state) => state.openSection);
+  const connectLocal = useSessions((state) => state.connectLocal);
   const configError = useConfig((state) => state.error);
   const clearError = useConfig((state) => state.clearError);
 
@@ -34,6 +35,17 @@ export function Sidebar(): JSX.Element {
             {item.label}
           </button>
         ))}
+        {/* Not a section: it opens a shell on this computer straight away, in a tab
+            like any other session. */}
+        <button
+          type="button"
+          className={styles.item}
+          title="Open a shell on this computer"
+          onClick={() => void connectLocal()}
+        >
+          <span aria-hidden="true">›_</span>
+          Terminal
+        </button>
       </nav>
 
       {/* Always on screen, whatever the section. This used to be the host tree, and only

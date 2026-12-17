@@ -18,8 +18,10 @@ export interface SerialConfig {
 }
 
 /** A credential defined on the host itself rather than shared from the list. */
+export type CredentialType = 'password' | 'key' | 'agent';
+
 export interface InlineCredential {
-  type: 'password' | 'key';
+  type: CredentialType;
   username: string;
   keyPath: string | null;
   hasPassphrase: boolean;
@@ -44,6 +46,8 @@ export interface Host {
    * that quietly filled itself.
    */
   favorite: boolean;
+  /** SSH only: another saved SSH host this one is reached through (`ssh -J`). */
+  jumpHostId?: string | null;
   serial: SerialConfig | null;
   createdAt: string;
 }
@@ -57,7 +61,7 @@ export interface HostsFile {
 export interface Credential {
   id: string;
   name: string;
-  type: 'password' | 'key';
+  type: CredentialType;
   username: string;
   /** Private keys stay where they are — NS3H never copies key material. */
   keyPath: string | null;
@@ -105,6 +109,8 @@ export interface Settings {
   showFrequentHosts: boolean;
   /** Whether the sidebar lists the hosts marked as favourites. */
   showFavoriteHosts: boolean;
+  /** Redial a session that dropped after it had connected, for a device that reloads. */
+  autoReconnect: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -122,6 +128,7 @@ export const DEFAULT_SETTINGS: Settings = {
   // that has never opened Settings should have it.
   showFrequentHosts: true,
   showFavoriteHosts: true,
+  autoReconnect: false,
 };
 
 export const EMPTY_HOSTS: HostsFile = { version: 1, folders: [], hosts: [] };

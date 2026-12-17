@@ -132,6 +132,42 @@
   cursor: not-allowed;
 }
 
+.pathRow {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.upButton {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  padding: 0 10px;
+  border-right: 1px solid var(--border);
+}
+
+.upButton:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.upButton:disabled {
+  color: var(--text-tertiary);
+  cursor: not-allowed;
+}
+
+.headButtons {
+  display: flex;
+  gap: 6px;
+}
+
+.pathRow .path {
+  flex: 1;
+  min-width: 0;
+  border-bottom: none;
+}
+
 .path {
   font-family: var(--font-mono);
   font-size: 11.5px;
@@ -162,6 +198,71 @@
 
 .row:hover {
   background: var(--bg-panel);
+}
+
+.rowSelected,
+.rowSelected:hover {
+  background: var(--bg-hover);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+/* The highlighted row's actions, laid out under both panes. */
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-panel);
+  flex-wrap: wrap;
+}
+
+.actionsSubject {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 40%;
+}
+
+.actionsSubject strong {
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-weight: 500;
+}
+
+.actionButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.actionButtons button {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 3px 10px;
+}
+
+.actionButtons button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.actionButtons button:disabled {
+  color: var(--text-tertiary);
+  cursor: not-allowed;
+}
+
+.actionButtons .actionDanger {
+  color: var(--status-error);
+}
+
+.actionButtons .actionClose {
+  border-color: transparent;
 }
 
 .name {

@@ -4,6 +4,7 @@ import { SearchAddon } from '@xterm/addon-search';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { ansi, toCrlf, xtermThemeFor } from '@renderer/components/Terminal/theme.js';
 import { onThemeChange } from '@renderer/theme/apply.js';
+import { fontStack, matchShortcut } from './shortcuts.js';
 
 /**
  * Behaviour the registry cannot decide for itself: whether a multi-line paste needs
@@ -14,6 +15,18 @@ export interface TerminalHooks {
   confirmPaste(text: string): Promise<boolean>;
   /** The user's current preference for warning on a multi-line paste. */
   warnOnMultilinePaste(): boolean;
+  /** The terminal font and scrollback from Settings. */
+  appearance(): TerminalAppearance;
+  /** Whether this is macOS, which decides the shortcut modifier. */
+  isMac(): boolean;
+  /** Typing in a session; returns true when the app used the keypress itself. */
+  onInput(sessionId: string): boolean;
+}
+
+export interface TerminalAppearance {
+  fontFamily: string;
+  fontSize: number;
+  scrollback: number;
 }
 
 export interface SessionTerminal {
@@ -70,7 +83,74 @@ class TerminalRegistry {
   private hooks: TerminalHooks = {
     confirmPaste: async () => true,
     warnOnMultilinePaste: () => true,
+    appearance: () => ({ fontFamily: 'JetBrains Mono', fontSize: 13, scrollback: 10000 }),
+    isMac: () => false,
+    onInput: () => false,
   };
+  /**
+   * One listener for every session's output, handing each chunk to its own terminal,
+   * rather than one listener per terminal that each looked at every chunk.
+   */
+  private dispatching = false;
+
+  private startDispatch(): void {
+    if (this.dispatching) return;
+    this.dispatching = true;
+    window.ns3h.session.onData((event) => {
+      this.terminals.get(event.sessionId)?.terminal.write(event.data);
+    });
+    window.ns3h.session.onNotice((event) => {
+      const record = this.terminals.get(event.sessionId);
+      if (!record) return;
+      const paint =
+        event.level === 'error' ? ansi.error : event.level === 'warn' ? ansi.warn : ansi.info;
+      record.terminal.writeln(paint(toCrlf(event.text)));
+    });
+  }
+
+  /** Applies a change to the font or scrollback in Settings to every open terminal. */
+  applyAppearance(): void {
+    const { fontFamily, fontSize, scrollback } = this.hooks.appearance();
+    for (const [sessionId, record] of this.terminals) {
+      const options = record.terminal.options;
+      const family = fontStack(fontFamily);
+      if (options.fontFamily !== family) options.fontFamily = family;
+      if (options.fontSize !== fontSize) options.fontSize = fontSize;
+      if (options.scrollback !== scrollback) options.scrollback = scrollback;
+      this.resize(sessionId);
+    }
+  }
+
+  /**
+   * Sends text to a session as a paste, asking first when it is more than one line and
+   * the user wants to be asked. Every way in — right-click, Ctrl+Shift+V, the Edit menu
+   * or Cmd+V — comes through here, so none of them skips the warning.
+   */
+  async paste(sessionId: string, text: string): Promise<void> {
+    if (!text) return;
+    const multiline = /\r|\n/.test(text.trimEnd());
+    if (multiline && this.hooks.warnOnMultilinePaste()) {
+      if (!(await this.hooks.confirmPaste(text))) return;
+    }
+    // Lines end the way a terminal's Enter key ends them.
+    const record = this.terminals.get(sessionId);
+    const bracketed = record?.terminal.modes.bracketedPasteMode;
+    const body = text.replace(/\r?\n/g, '\r');
+    void window.ns3h.session.write(
+      sessionId,
+      bracketed ? `\x1b[200~${body}\x1b[201~` : body,
+    );
+  }
+
+  async pasteFromClipboard(sessionId: string): Promise<void> {
+    await this.paste(sessionId, await window.ns3h.clipboard.read());
+  }
+
+  /** Copies the session's highlighted text, if any. */
+  copySelection(sessionId: string): void {
+    const selection = this.terminals.get(sessionId)?.terminal.getSelection();
+    if (selection) void window.ns3h.clipboard.write(selection);
+  }
 
   configure(hooks: TerminalHooks): void {
     this.hooks = hooks;
@@ -81,18 +161,20 @@ class TerminalRegistry {
   }
 
   /** Creates the terminal on first use, and wires it to the session's IPC streams. */
-  ensure(sessionId: string, scrollback = 10000): SessionTerminal {
+  ensure(sessionId: string): SessionTerminal {
     const existing = this.terminals.get(sessionId);
     if (existing) return existing;
+    this.startDispatch();
+    const appearance = this.hooks.appearance();
 
     const element = document.createElement('div');
     element.style.width = '100%';
     element.style.height = '100%';
 
     const terminal = new Terminal({
-      fontFamily: "'JetBrains Mono', 'SF Mono', 'Cascadia Mono', monospace",
-      fontSize: 13,
-      scrollback,
+      fontFamily: fontStack(appearance.fontFamily),
+      fontSize: appearance.fontSize,
+      scrollback: appearance.scrollback,
       cursorBlink: true,
       allowProposedApi: true,
       theme: xtermThemeFor(),
@@ -113,7 +195,16 @@ class TerminalRegistry {
       terminal.writeln(ansi.warn('WebGL renderer unavailable — falling back to the DOM renderer.'));
     }
 
-    const typing = terminal.onData((data) => void window.ns3h.session.write(sessionId, data));
+    const typing = terminal.onData((data) => {
+      if (this.hooks.onInput(sessionId)) return;
+      void window.ns3h.session.write(sessionId, data);
+    });
+
+    // The app's own shortcuts are not sent to the device; they go on to the window,
+    // where the app acts on them.
+    terminal.attachCustomKeyEventHandler(
+      (event) => matchShortcut(event, this.hooks.isMac()) === null,
+    );
 
     // The grid changing is the authoritative moment to tell the device, whoever caused
     // it: a fit, a font change, or xterm reflowing on its own. Reporting from here as
@@ -122,41 +213,73 @@ class TerminalRegistry {
     const reflow = terminal.onResize(() => this.report(sessionId));
 
     // Selecting text copies it, the way a terminal emulator is expected to behave.
-    // Copying on mouseup rather than on every selection change keeps one clipboard
-    // write per gesture instead of one per pixel of drag.
+    //
+    // This used to listen for `mouseup` on the terminal's own element, which missed
+    // copies in three ways: a drag that ended outside the terminal (past its edge, onto
+    // the sidebar, or outside the window) never delivered that mouseup; a selection made
+    // without a drag (double/triple-click, Select All) only copied if a mouseup happened
+    // to follow; and when the window was in the background, the click that brought it
+    // forward could finish before xterm had settled the selection. Now xterm's own
+    // selection-change event drives it, and the copy waits until the mouse button is
+    // released anywhere — so there is still one clipboard write per gesture, not one per
+    // pixel of drag.
+    let buttonDown = false;
+    let lastCopied = '';
     const copySelection = () => {
       const selection = terminal.getSelection();
-      if (selection) void window.ns3h.clipboard.write(selection);
+      if (!selection || selection === lastCopied) return;
+      lastCopied = selection;
+      void window.ns3h.clipboard.write(selection);
     };
-    element.addEventListener('mouseup', copySelection);
+    const onMouseDown = (event: MouseEvent) => {
+      if (event.button === 0) buttonDown = true;
+    };
+    const onMouseUp = () => {
+      if (!buttonDown) return;
+      buttonDown = false;
+      // After xterm's own mouseup handler has finalised the selection.
+      setTimeout(copySelection, 0);
+    };
+    const selectionChange = terminal.onSelectionChange(() => {
+      const selection = terminal.getSelection();
+      // A cleared selection resets the guard, so selecting the same text again later
+      // still copies it — another app may have taken the clipboard in between.
+      if (!selection) {
+        lastCopied = '';
+        return;
+      }
+      if (!buttonDown) copySelection();
+    });
+    element.addEventListener('mousedown', onMouseDown, true);
+    window.addEventListener('mouseup', onMouseUp, true);
+    // A drag released outside the window delivers no mouseup at all; losing focus is the
+    // last chance to copy what was highlighted before the user switches app.
+    const onBlur = () => {
+      if (buttonDown) {
+        buttonDown = false;
+        copySelection();
+      }
+    };
+    window.addEventListener('blur', onBlur);
 
     // Right-click pastes. A paste of more than one line is submitted to the device
     // line by line the moment it arrives, so it is confirmed first unless the user
     // has turned that off.
-    const pasteFromClipboard = async (event: MouseEvent) => {
+    const onContextMenu = (event: MouseEvent) => {
       event.preventDefault();
-      const text = await window.ns3h.clipboard.read();
-      if (!text) return;
-
-      const multiline = /\r|\n/.test(text.trimEnd());
-      if (multiline && this.hooks.warnOnMultilinePaste()) {
-        if (!(await this.hooks.confirmPaste(text))) return;
-      }
-      void window.ns3h.session.write(sessionId, text);
+      void this.pasteFromClipboard(sessionId);
     };
-    const onContextMenu = (event: MouseEvent) => void pasteFromClipboard(event);
     element.addEventListener('contextmenu', onContextMenu);
 
-    const offData = window.ns3h.session.onData((event) => {
-      if (event.sessionId === sessionId) terminal.write(event.data);
-    });
-
-    const offNotice = window.ns3h.session.onNotice((event) => {
-      if (event.sessionId !== sessionId) return;
-      const paint =
-        event.level === 'error' ? ansi.error : event.level === 'warn' ? ansi.warn : ansi.info;
-      terminal.writeln(paint(toCrlf(event.text)));
-    });
+    // A paste xterm would otherwise take straight to the device — Cmd+V on macOS, or
+    // Paste from the Edit menu — is caught on its way in and goes through the same
+    // check as the rest.
+    const onPaste = (event: ClipboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void this.paste(sessionId, event.clipboardData?.getData('text/plain') ?? '');
+    };
+    element.addEventListener('paste', onPaste, true);
 
     const record: SessionTerminal = {
       terminal,
@@ -166,10 +289,12 @@ class TerminalRegistry {
       dispose: () => {
         typing.dispose();
         reflow.dispose();
-        element.removeEventListener('mouseup', copySelection);
+        selectionChange.dispose();
+        element.removeEventListener('mousedown', onMouseDown, true);
+        window.removeEventListener('mouseup', onMouseUp, true);
+        window.removeEventListener('blur', onBlur);
         element.removeEventListener('contextmenu', onContextMenu);
-        offData();
-        offNotice();
+        element.removeEventListener('paste', onPaste, true);
         terminal.dispose();
         element.remove();
         this.terminals.delete(sessionId);

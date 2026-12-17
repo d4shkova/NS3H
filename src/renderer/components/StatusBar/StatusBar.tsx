@@ -48,7 +48,7 @@ export function StatusBar({ tab }: Props): JSX.Element {
         )}
       </span>
       <span className={styles.right}>
-        {tab.address}:{tab.port}
+        {tab.protocol === 'local' ? 'This computer' : `${tab.address}:${tab.port}`}
       </span>
     </div>
   );

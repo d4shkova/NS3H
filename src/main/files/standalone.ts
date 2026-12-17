@@ -28,7 +28,9 @@ async function connectForTransfer(
     name: `${target.username}@${target.host}`,
     address: target.host,
     port: target.port,
-    auth: target.keyPath
+    auth: target.agent
+      ? { kind: 'agent', username: target.username }
+      : target.keyPath
       ? {
           kind: 'key',
           username: target.username,
