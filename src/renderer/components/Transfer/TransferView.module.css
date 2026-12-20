@@ -180,6 +180,22 @@
   background: var(--bg-panel);
 }
 
+.pathEditable {
+  cursor: text;
+}
+
+.pathEditable:hover {
+  color: var(--text-primary);
+}
+
+.pathInput {
+  border: none;
+  outline: 1px solid var(--accent, var(--border));
+  outline-offset: -1px;
+  color: var(--text-primary);
+  width: 100%;
+}
+
 .list {
   flex: 1;
   overflow: auto;

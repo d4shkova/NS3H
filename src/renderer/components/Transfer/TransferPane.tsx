@@ -28,6 +28,63 @@ function isNotBrowsable(message: string): boolean {
 }
 
 /**
+ * The current folder, shown as text until clicked; then an input the user can type a
+ * folder into. Enter goes there, Escape or clicking away puts the old path back.
+ */
+function PathField({
+  path,
+  placeholder,
+  onGo,
+}: {
+  path: string;
+  placeholder?: string;
+  onGo: (path: string) => void;
+}): JSX.Element {
+  const [draft, setDraft] = useState<string | null>(null);
+
+  if (draft === null) {
+    return (
+      <div
+        className={`${styles.path} ${styles.pathEditable}`}
+        title={`${path} — click to type a folder`}
+        tabIndex={0}
+        role="button"
+        onClick={() => setDraft(path)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            setDraft(path);
+          }
+        }}
+      >
+        {path || placeholder}
+      </div>
+    );
+  }
+
+  return (
+    <input
+      className={`${styles.path} ${styles.pathInput}`}
+      value={draft}
+      autoFocus
+      spellCheck={false}
+      onFocus={(event) => event.target.select()}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={() => setDraft(null)}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') {
+          const typed = draft.trim();
+          setDraft(null);
+          if (typed && typed !== path) onGo(typed);
+        } else if (event.key === 'Escape') {
+          setDraft(null);
+        }
+      }}
+    />
+  );
+}
+
+/**
  * The dual pane for one open transfer: this computer on the left, the remote side on the
  * right. One of these per tab, and the tab is what remembers where it was — a pane is
  * remounted every time the user looks at another tab or another screen.
@@ -568,9 +625,7 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
             >
               ↑ Up
             </button>
-            <div className={styles.path} title={local.path}>
-              {local.path}
-            </div>
+            <PathField path={local.path} onGo={(path) => void loadLocal(path)} />
           </div>
           {/* The empty space below the rows carries the pane's own menu, so a directory
               with nothing in it is not a dead end. */}
@@ -651,9 +706,11 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
             >
               ↑ Up
             </button>
-            <div className={styles.path} title={tab.path}>
-              {tab.path || '…'}
-            </div>
+            <PathField
+              path={tab.path}
+              placeholder="…"
+              onGo={(path) => void loadRemote(path)}
+            />
           </div>
 
           {dropping && (
