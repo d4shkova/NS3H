@@ -164,7 +164,7 @@ export function SettingsView(): JSX.Element {
                 <div className={styles.sectionTitle}>About</div>
                 <p className={own.about}>
                   NS3H{version && ` v.${version}`}
-                  <br />A complete and free ssh client
+                  <br />A complete, free, modern ssh client. No subscription, no paid version, no nonsense.
                 </p>
                 <p className={own.about}>W.H. Finein</p>
               </div>

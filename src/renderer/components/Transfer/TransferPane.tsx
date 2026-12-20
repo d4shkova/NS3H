@@ -9,6 +9,7 @@ import { sourceIdFor, useTransfers, type TransferTab } from '@renderer/stores/tr
 import { FileMenu, type FileMenuItem, type FileMenuState } from './FileMenu.js';
 import { FileDialog, type FileDialogState } from './FileDialog.js';
 import { modeProblem, nameProblem, octalFromPermissions } from './fileActions.js';
+import { complete, splitForCompletion, type PathCandidate } from './pathComplete.js';
 import styles from './TransferView.module.css';
 
 function formatBytes(bytes: number): string {
@@ -25,6 +26,117 @@ function formatBytes(bytes: number): string {
  */
 function isNotBrowsable(message: string): boolean {
   return /cannot list|not a directory listing/i.test(message);
+}
+
+/**
+ * The current folder, shown as text until clicked; then an input the user can type a
+ * folder into. Enter goes there, Escape or clicking away puts the old path back, and Tab
+ * completes a folder name — several matches show as a list to pick from.
+ */
+function PathField({
+  path,
+  placeholder,
+  onGo,
+  list,
+}: {
+  path: string;
+  placeholder?: string;
+  onGo: (path: string) => void;
+  list: (dir: string) => Promise<PathCandidate[]>;
+}): JSX.Element {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [matches, setMatches] = useState<string[]>([]);
+
+  const close = () => {
+    setDraft(null);
+    setMatches([]);
+  };
+
+  const tab = async (text: string) => {
+    const parts = splitForCompletion(text);
+    if (!parts) return;
+    try {
+      const result = complete(text, await list(parts.dir));
+      setDraft((current) => (current === text ? result.text : current));
+      setMatches(result.matches);
+    } catch {
+      // A folder that cannot be listed simply does not complete.
+      setMatches([]);
+    }
+  };
+
+  if (draft === null) {
+    return (
+      <div
+        className={`${styles.path} ${styles.pathEditable}`}
+        title={`${path} — click to type a folder`}
+        tabIndex={0}
+        role="button"
+        onClick={() => setDraft(path)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            setDraft(path);
+          }
+        }}
+      >
+        {path || placeholder}
+      </div>
+    );
+  }
+
+  const pick = (name: string) => {
+    const parts = splitForCompletion(draft);
+    if (!parts) return;
+    const text = parts.prefix + name + parts.separator;
+    setDraft(text);
+    setMatches([]);
+  };
+
+  return (
+    <div className={styles.pathEditWrap}>
+      <input
+        className={`${styles.path} ${styles.pathInput}`}
+        value={draft}
+        autoFocus
+        spellCheck={false}
+        onFocus={(event) => event.target.select()}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          setMatches([]);
+        }}
+        onBlur={close}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') {
+            const typed = draft.trim();
+            close();
+            if (typed && typed !== path) onGo(typed);
+          } else if (event.key === 'Escape') {
+            close();
+          } else if (event.key === 'Tab') {
+            event.preventDefault();
+            void tab(draft);
+          }
+        }}
+      />
+      {matches.length > 0 && (
+        <ul className={styles.pathMatches}>
+          {matches.map((name) => (
+            <li
+              key={name}
+              // mousedown, not click: a click would blur the input and close it first.
+              onMouseDown={(event) => {
+                event.preventDefault();
+                pick(name);
+              }}
+            >
+              {name}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -568,9 +680,11 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
             >
               ↑ Up
             </button>
-            <div className={styles.path} title={local.path}>
-              {local.path}
-            </div>
+            <PathField
+              path={local.path}
+              onGo={(path) => void loadLocal(path)}
+              list={async (dir) => (await window.ns3h.transfer.localList(dir)).entries}
+            />
           </div>
           {/* The empty space below the rows carries the pane's own menu, so a directory
               with nothing in it is not a dead end. */}
@@ -651,9 +765,12 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
             >
               ↑ Up
             </button>
-            <div className={styles.path} title={tab.path}>
-              {tab.path || '…'}
-            </div>
+            <PathField
+              path={tab.path}
+              placeholder="…"
+              onGo={(path) => void loadRemote(path)}
+              list={(dir) => window.ns3h.transfer.remoteList(sourceId, dir)}
+            />
           </div>
 
           {dropping && (
