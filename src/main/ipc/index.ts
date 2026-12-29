@@ -22,6 +22,7 @@ import { LogReader } from '../logging/reader.js';
 import { joinRemote, listLocal } from '../ssh/sftp.js';
 import { TransferHub, isTransferConnectionId } from '../files/hub.js';
 import { capabilitiesOf, type FileTransport } from '../files/transport.js';
+import { stayAwake } from '../files/stayAwake.js';
 import { TransferService, bundleFileName, configFileName } from '../transfer/index.js';
 import { randomBytes } from 'node:crypto';
 import { access, mkdir as makeDirectory, rename as renameFile } from 'node:fs/promises';
@@ -767,9 +768,11 @@ export function registerIpc(): void {
 
       try {
         const transport = await transportFor(event.sender, session);
-        const target = await transport.download(
-          remote, requireString(localDirectory, 'localDirectory'),
-          ({ transferred, total }) => report.running(transferred, total),
+        const directory = requireString(localDirectory, 'localDirectory');
+        const target = await stayAwake(() =>
+          transport.download(remote, directory, ({ transferred, total }) =>
+            report.running(transferred, total),
+          ),
         );
         report.finish('done');
         return target;
@@ -794,9 +797,11 @@ export function registerIpc(): void {
 
       try {
         const transport = await transportFor(event.sender, session);
-        const target = await transport.upload(
-          local, requireString(remoteDirectory, 'remoteDirectory'),
-          ({ transferred, total }) => report.running(transferred, total),
+        const directory = requireString(remoteDirectory, 'remoteDirectory');
+        const target = await stayAwake(() =>
+          transport.upload(local, directory, ({ transferred, total }) =>
+            report.running(transferred, total),
+          ),
         );
         report.finish('done');
         return target;

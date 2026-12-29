@@ -52,3 +52,15 @@ export function sortEntries(entries: RemoteEntry[]): RemoteEntry[] {
     return a.name.localeCompare(b.name);
   });
 }
+
+/** Runs every upload and download of `transport` inside `guard`. */
+export function guardTransfers<T extends FileTransport>(
+  transport: T,
+  guard: <R>(run: () => Promise<R>) => Promise<R>,
+): T {
+  const download = transport.download.bind(transport);
+  const upload = transport.upload.bind(transport);
+  transport.download = (...args) => guard(() => download(...args));
+  transport.upload = (...args) => guard(() => upload(...args));
+  return transport;
+}

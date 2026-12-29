@@ -18,7 +18,7 @@ import type { HostKeyIdentity } from '../ssh/fingerprint.js';
 import { KnownHostsStore, verifyHostKey } from '../store/knownHosts.js';
 import type { LogService, SessionLogRequest } from '../logging/index.js';
 import { SftpSession } from '../ssh/sftp.js';
-import type { FileTransport } from '../files/transport.js';
+import { guardTransfers, type FileTransport } from '../files/transport.js';
 import { ScpTransport } from '../files/scp.js';
 import type { SessionTransferMode } from '@shared/transfer.js';
 import type { SessionLogWriter } from '../logging/writer.js';
@@ -513,8 +513,9 @@ export class SessionManager {
   async transport(sessionId: string, mode: SessionTransferMode = 'sftp'): Promise<FileTransport> {
     if (mode === 'scp') return this.scpFor(sessionId);
 
+    const connection = this.sessions.get(sessionId)?.connection as SshConnection;
     const sftp = await this.sftpFor(sessionId);
-    return {
+    const transport: FileTransport = {
       home: () => sftp.realpath('.'),
       list: (path) => sftp.list(path),
       download: (remotePath, localDirectory, onProgress) =>
@@ -527,6 +528,7 @@ export class SessionManager {
       mkdir: (path) => sftp.mkdir(path),
       close: () => {},
     };
+    return guardTransfers(transport, (run) => connection.whileTransferring(run));
   }
 
   /** SCP over the open session. Each transfer is its own exec channel, so there is
@@ -538,7 +540,10 @@ export class SessionManager {
       throw new Error('File transfer needs an SSH session — telnet and serial cannot carry it.');
     }
     const connection = session.connection as SshConnection;
-    return new ScpTransport((command) => connection.exec(command));
+    return guardTransfers(
+      new ScpTransport((command) => connection.exec(command)),
+      (run) => connection.whileTransferring(run),
+    );
   }
 
   /** Serial, or SSH / telnet to a console server that passes a break on. */

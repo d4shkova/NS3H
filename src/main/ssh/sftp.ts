@@ -301,7 +301,17 @@ export class SftpSession {
       step: (transferred: number) => onProgress({ transferred, total }),
     };
     return new Promise((done, reject) => {
-      const finish = (error?: Error | null) => (error ? reject(error) : done());
+      const finish = (error?: Error | null) => {
+        this.sftp.off('close', lost);
+        this.sftp.off('end', lost);
+        if (error) reject(error);
+        else done();
+      };
+      // When the connection drops, ssh2 tries to close the remote file over it before
+      // reporting the failure, and so never does: the transfer would hang for good.
+      const lost = () => finish(new Error('The SFTP channel closed during the transfer.'));
+      this.sftp.once('close', lost);
+      this.sftp.once('end', lost);
       if (direction === 'put') this.sftp.fastPut(from, to, options, finish);
       else this.sftp.fastGet(from, to, options, finish);
     });
@@ -319,7 +329,7 @@ export class SftpSession {
     const message = error instanceof Error ? error.message : String(error);
     const code = (error as { code?: unknown } | null)?.code;
     if (
-      /no such file|permission denied|not connected|no space|quota|closed|ENOENT|EACCES|ENOSPC/i.test(
+      /no such file|permission denied|not connected|no response from server|no space|quota|closed|ENOENT|EACCES|ENOSPC/i.test(
         message,
       )
     ) {
