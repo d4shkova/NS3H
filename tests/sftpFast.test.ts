@@ -93,6 +93,15 @@ describe('parallel SFTP transfers', () => {
 });
 
 describe('a connection that drops mid-transfer', () => {
+  it('fails a listing, whether it was waiting or came after', async () => {
+    const sftp = Object.assign(new EventEmitter(), { readdir: () => {} });
+    const session = new SftpSession(sftp as unknown as SFTPWrapper);
+    const waiting = session.list('/');
+    sftp.emit('close');
+    await expect(waiting).rejects.toThrow(/closed/);
+    await expect(session.list('/')).rejects.toThrow(/closed/);
+  });
+
   it('fails the transfer instead of leaving it waiting', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ns3h-drop-'));
     const sftp = Object.assign(new EventEmitter(), {

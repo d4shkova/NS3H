@@ -22,6 +22,7 @@ import { LogReader } from '../logging/reader.js';
 import { joinRemote, listLocal } from '../ssh/sftp.js';
 import { TransferHub, isTransferConnectionId } from '../files/hub.js';
 import { capabilitiesOf, type FileTransport } from '../files/transport.js';
+import { measureLocal, measureRemote } from '../files/measure.js';
 import { stayAwake } from '../files/stayAwake.js';
 import { TransferService, bundleFileName, configFileName } from '../transfer/index.js';
 import { randomBytes } from 'node:crypto';
@@ -216,6 +217,16 @@ function transportFor(sender: WebContents, id: string): Promise<FileTransport> {
 
   const [sessionId, mode] = id.split(':');
   return managerFor(sender).transport(sessionId, mode === 'scp' ? 'scp' : 'sftp');
+}
+
+/** The size count each window has running, so closing its dialog can stop it. */
+const measuring = new WeakMap<WebContents, AbortController>();
+
+function startMeasuring(sender: WebContents): AbortSignal {
+  measuring.get(sender)?.abort();
+  const controller = new AbortController();
+  measuring.set(sender, controller);
+  return controller.signal;
 }
 
 const FILE_PROTOCOLS = ['sftp', 'scp', 'smb'];
@@ -696,6 +707,28 @@ export function registerIpc(): void {
 
   handle(IpcChannel.transferLocalMkdir, async (_event, parent: unknown, name: unknown) => {
     await makeDirectory(joinPath(resolvePath(requireString(parent, 'parent')), requireName(name)));
+  });
+
+  handle(IpcChannel.transferLocalMeasure, (event, path: unknown) =>
+    measureLocal(resolvePath(requireString(path, 'path')), startMeasuring(event.sender)),
+  );
+
+  handle(
+    IpcChannel.transferRemoteMeasure,
+    async (event, connectionId: unknown, path: unknown, directory: unknown) => {
+      const signal = startMeasuring(event.sender);
+      const transport = await remoteFor(event, connectionId);
+      return measureRemote(
+        requireString(path, 'path'),
+        directory === true,
+        (folder) => transport.list(folder),
+        signal,
+      );
+    },
+  );
+
+  handle(IpcChannel.transferMeasureCancel, (event) => {
+    measuring.get(event.sender)?.abort();
   });
 
   handle(IpcChannel.transferLocalOpen, async (_event, path: unknown) => {

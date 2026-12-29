@@ -33,6 +33,16 @@ export interface RemoteCapabilities {
   mkdir: boolean;
 }
 
+/** What a file, or everything inside a folder, adds up to. */
+export interface SizeReport {
+  bytes: number;
+  files: number;
+  /** Subfolders, not counting the folder itself. */
+  folders: number;
+  /** Subfolders that could not be read, and so are missing from the total. */
+  unreadable: number;
+}
+
 export interface TransferProgress {
   transferred: number;
   total: number;

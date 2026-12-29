@@ -539,6 +539,9 @@ export class SshConnection {
       client.on('ready', () => {
         pauseTimeout();
         startKeepalive(client, () => this.transfers > 0);
+        // Without this the OS holds small packets back to batch them, which costs ~40 ms on
+        // every request to a server — each folder listing is four of them.
+        client.setNoDelay(true);
         if (this.options.shell === false) {
           if (this.negotiation) this.callbacks.onConnected(this.negotiation);
           finish({ kind: 'ready' });
