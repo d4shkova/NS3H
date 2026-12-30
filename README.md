@@ -323,7 +323,7 @@ Two more things SCP does differently, both deliberate:
 single arrow button — `←` on the device side, `→` on this one — which did the one thing it could,
 send the file the other way, and read as a back button while doing it. The menu says what it is
 offering and has room for the rest: download or upload, open a directory, rename, change
-permissions, delete, a new folder, copy the path, reveal a local file in the file manager, and
+permissions, check the size, delete, a new folder, copy the path, reveal a local file in the file manager, and
 refresh. Right-clicking the empty space below the rows opens the same menu without an entry in
 it, so a directory with nothing in it is not a dead end. Double-clicking a file transfers it, and
 double-clicking a directory opens it.
@@ -336,6 +336,11 @@ permission column reads `dir` or `—`. SCP has no file operations at all, so th
 commands (`mv`, `rm`, `rmdir`, `chmod`, `mkdir`) — the same bet the `ls` behind its listing makes:
 where browsing works these work, and where it does not, the pane is on typed paths and has no
 rows to offer a menu on anyway.
+
+**Check size** adds up everything inside a folder. No protocol here can be asked for that, so it
+lists every subfolder in turn, over the same listing the pane uses — which is why it works on all
+of them and why a big tree takes a while. Closing the dialog stops it. Links are not followed, and
+a total missing folders that could not be read says "at least".
 
 Two limits are deliberate. **Renaming takes a name, not a path** — the entry keeps the directory
 it is in; moving a file across a device is a different job with a different set of ways to go

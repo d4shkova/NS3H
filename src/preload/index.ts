@@ -120,6 +120,10 @@ const api: Ns3hApi = {
     localDelete: (path: string) => ipcRenderer.invoke(IpcChannel.transferLocalDelete, path),
     localMkdir: (parent: string, name: string) =>
       ipcRenderer.invoke(IpcChannel.transferLocalMkdir, parent, name),
+    localMeasure: (path: string) => ipcRenderer.invoke(IpcChannel.transferLocalMeasure, path),
+    remoteMeasure: (connectionId: string, path: string, directory: boolean) =>
+      ipcRenderer.invoke(IpcChannel.transferRemoteMeasure, connectionId, path, directory),
+    cancelMeasure: () => ipcRenderer.invoke(IpcChannel.transferMeasureCancel),
     localOpen: (path: string) => ipcRenderer.invoke(IpcChannel.transferLocalOpen, path),
     download: (sessionId: string, remotePath: string, localDirectory: string) =>
       ipcRenderer.invoke(IpcChannel.transferDownload, sessionId, remotePath, localDirectory),

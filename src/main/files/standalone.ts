@@ -3,7 +3,7 @@ import type { SshTarget } from '@shared/types.js';
 import { SshConnection, type SshCallbacks } from '../ssh/connection.js';
 import { SftpSession } from '../ssh/sftp.js';
 import { ScpTransport } from './scp.js';
-import type { FileTransport } from './transport.js';
+import { guardTransfers, type FileTransport } from './transport.js';
 
 /** What the hub has to supply: how to ask the user things, and how to report a drop. */
 export interface StandaloneCallbacks {
@@ -116,7 +116,10 @@ export class StandaloneSftp implements FileTransport {
   ): Promise<StandaloneSftp> {
     const connection = await connectForTransfer(target, callbacks);
     try {
-      return new StandaloneSftp(connection, new SftpSession(await connection.openSftp()));
+      return guardTransfers(
+        new StandaloneSftp(connection, new SftpSession(await connection.openSftp())),
+        (run) => connection.whileTransferring(run),
+      );
     } catch (error) {
       connection.close();
       throw error;
@@ -161,8 +164,11 @@ export async function connectStandaloneScp(
   callbacks: StandaloneCallbacks,
 ): Promise<FileTransport> {
   const connection = await connectForTransfer(target, callbacks);
-  return new ScpTransport(
-    (command) => connection.exec(command),
-    () => connection.close(),
+  return guardTransfers(
+    new ScpTransport(
+      (command) => connection.exec(command),
+      () => connection.close(),
+    ),
+    (run) => connection.whileTransferring(run),
   );
 }

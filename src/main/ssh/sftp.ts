@@ -82,11 +82,49 @@ async function walkLocal(root: string, remoteRoot: string): Promise<TreeEntry[]>
 }
 
 export class SftpSession {
-  constructor(private readonly sftp: SFTPWrapper) {}
+  private lost = false;
+  /** Fails each request still waiting for an answer; see `untilLost`. */
+  private readonly waiting = new Set<() => void>();
+
+  constructor(private readonly sftp: SFTPWrapper) {
+    const onLost = () => {
+      this.lost = true;
+      for (const fail of [...this.waiting]) fail();
+    };
+    sftp.once('close', onLost);
+    sftp.once('end', onLost);
+  }
+
+  /**
+   * A request that fails when the connection goes. ssh2 does not see to that itself: a
+   * request made once the channel is down is never answered, and neither is a transfer
+   * that tries to close its remote file over the lost connection — both hang for good.
+   */
+  private untilLost<T>(
+    start: (resolve: (value: T) => void, reject: (error: Error) => void) => void,
+  ): Promise<T> {
+    const gone = () => new Error('The SFTP channel closed before the device answered.');
+    if (this.lost) return Promise.reject(gone());
+    return new Promise<T>((resolve, reject) => {
+      const fail = () => reject(gone());
+      this.waiting.add(fail);
+      const settled = () => this.waiting.delete(fail);
+      start(
+        (value) => {
+          settled();
+          resolve(value);
+        },
+        (error) => {
+          settled();
+          reject(error);
+        },
+      );
+    });
+  }
 
   /** The device's idea of home, which is where a transfer pane should start. */
   realpath(path: string): Promise<string> {
-    return new Promise((resolvePath, reject) => {
+    return this.untilLost((resolvePath, reject) => {
       this.sftp.realpath(path, (error, resolved) =>
         error ? reject(error) : resolvePath(resolved),
       );
@@ -94,7 +132,7 @@ export class SftpSession {
   }
 
   list(path: string): Promise<RemoteEntry[]> {
-    return new Promise((resolveList, reject) => {
+    return this.untilLost((resolveList, reject) => {
       this.sftp.readdir(path, (error, list) => {
         if (error) {
           reject(new Error(`Could not read ${path}: ${error.message}`));
@@ -273,7 +311,7 @@ export class SftpSession {
   }
 
   private stat(path: string): Promise<{ mode: number; size: number }> {
-    return new Promise((resolveStat, reject) => {
+    return this.untilLost((resolveStat, reject) => {
       this.sftp.stat(path, (error, attrs) =>
         error ? reject(new Error(`Could not read ${path}: ${error.message}`)) : resolveStat(attrs),
       );
@@ -300,7 +338,7 @@ export class SftpSession {
       chunkSize: FAST_CHUNK,
       step: (transferred: number) => onProgress({ transferred, total }),
     };
-    return new Promise((done, reject) => {
+    return this.untilLost<void>((done, reject) => {
       const finish = (error?: Error | null) => (error ? reject(error) : done());
       if (direction === 'put') this.sftp.fastPut(from, to, options, finish);
       else this.sftp.fastGet(from, to, options, finish);
@@ -319,7 +357,7 @@ export class SftpSession {
     const message = error instanceof Error ? error.message : String(error);
     const code = (error as { code?: unknown } | null)?.code;
     if (
-      /no such file|permission denied|not connected|no space|quota|closed|ENOENT|EACCES|ENOSPC/i.test(
+      /no such file|permission denied|not connected|no response from server|no space|quota|closed|ENOENT|EACCES|ENOSPC/i.test(
         message,
       )
     ) {

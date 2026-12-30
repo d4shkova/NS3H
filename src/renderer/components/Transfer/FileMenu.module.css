@@ -169,3 +169,9 @@
   background: var(--bg-hover);
   color: var(--text-primary);
 }
+
+.sizeTotal {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}

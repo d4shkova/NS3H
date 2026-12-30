@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +13,8 @@ function fakeSftp(fastError: (Error & { code?: number }) | null) {
   const written: Buffer[] = [];
   const sftp = {
     stat: (_path: string, cb: (e: null, a: { size: number }) => void) => cb(null, { size: 5 }),
+    once: () => {},
+    off: () => {},
     fastPut: (
       _f: string,
       _t: string,
@@ -86,5 +89,29 @@ describe('parallel SFTP transfers', () => {
     const again = await bad.session.download('/flash/b.txt', root, () => {});
     expect(bad.calls).toEqual(['fastGet', 'stream']);
     expect(await readFile(again, 'utf8')).toBe('hello');
+  });
+});
+
+describe('a connection that drops mid-transfer', () => {
+  it('fails a listing, whether it was waiting or came after', async () => {
+    const sftp = Object.assign(new EventEmitter(), { readdir: () => {} });
+    const session = new SftpSession(sftp as unknown as SFTPWrapper);
+    const waiting = session.list('/');
+    sftp.emit('close');
+    await expect(waiting).rejects.toThrow(/closed/);
+    await expect(session.list('/')).rejects.toThrow(/closed/);
+  });
+
+  it('fails the transfer instead of leaving it waiting', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ns3h-drop-'));
+    const sftp = Object.assign(new EventEmitter(), {
+      stat: (_p: string, cb: (e: null, a: unknown) => void) =>
+        cb(null, { mode: 0o100644, size: 5 }),
+      // As ssh2 behaves once the connection is gone: the callback never comes.
+      fastGet: () => setImmediate(() => sftp.emit('close')),
+    });
+    const session = new SftpSession(sftp as unknown as SFTPWrapper);
+    await expect(session.download('/a.txt', root, () => {})).rejects.toThrow(/closed/);
+    await rm(root, { recursive: true, force: true });
   });
 });

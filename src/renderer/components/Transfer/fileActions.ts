@@ -6,6 +6,8 @@
  * module that a unit test can import without a DOM.
  */
 
+import type { SizeReport } from '@shared/transfer.js';
+
 /** Longest name POSIX and SMB both accept in a single path segment. */
 const MAX_NAME = 255;
 
@@ -53,4 +55,36 @@ export function modeProblem(mode: string): string | null {
   return /^[0-7]{3,4}$/.test(mode.trim())
     ? null
     : 'Three or four octal digits, as in 644, 755 or 0640.';
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  if (bytes < 1024 ** 4) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+  return `${(bytes / 1024 ** 4).toFixed(2)} TB`;
+}
+
+function count(value: number, noun: string): string {
+  return `${value.toLocaleString('en-US')} ${noun}${value === 1 ? '' : 's'}`;
+}
+
+/** A measured size as the dialog words it. */
+export function describeSize(
+  report: SizeReport,
+  directory: boolean,
+): { total: string; detail: string; warning: string | null } {
+  const partial = report.unreadable > 0;
+  const exact = count(report.bytes, 'byte');
+  return {
+    total: `${partial ? 'At least ' : ''}${formatBytes(report.bytes)}`,
+    detail: directory
+      ? `${exact} — ${count(report.files, 'file')}, ${count(report.folders, 'subfolder')}`
+      : exact,
+    warning: partial
+      ? `${count(report.unreadable, 'subfolder')} could not be read and ${
+          report.unreadable === 1 ? 'is' : 'are'
+        } not included.`
+      : null,
+  };
 }

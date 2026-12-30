@@ -8,16 +8,10 @@ import type {
 import { sourceIdFor, useTransfers, type TransferTab } from '@renderer/stores/transfers.js';
 import { FileMenu, type FileMenuItem, type FileMenuState } from './FileMenu.js';
 import { FileDialog, type FileDialogState } from './FileDialog.js';
-import { modeProblem, nameProblem, octalFromPermissions } from './fileActions.js';
+import { SizeDialog, type SizeDialogState } from './SizeDialog.js';
+import { formatBytes, modeProblem, nameProblem, octalFromPermissions } from './fileActions.js';
 import { complete, splitForCompletion, type PathCandidate } from './pathComplete.js';
 import styles from './TransferView.module.css';
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
 
 /**
  * A remote side that cannot be listed is still usable: SCP has no listing operation, and
@@ -159,6 +153,7 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
   const [transfers, setTransfers] = useState<TransferEvent[]>([]);
   const [menu, setMenu] = useState<FileMenuState | null>(null);
   const [dialog, setDialog] = useState<FileDialogState | null>(null);
+  const [sizing, setSizing] = useState<SizeDialogState | null>(null);
   /**
    * The one highlighted row, on either side. Its actions are laid out as buttons under
    * the panes — the same list the right-click menu offers, without having to know to
@@ -468,6 +463,15 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
         onSelect: () => download(entry),
       });
     }
+    items.push({
+      label: 'Check size',
+      onSelect: () =>
+        setSizing({
+          ...entry,
+          measure: () =>
+            window.ns3h.transfer.remoteMeasure(sourceId, entry.path, entry.directory),
+        }),
+    });
     if (can.rename) items.push({ label: 'Rename…', onSelect: () => renameEntry(entry) });
     if (can.chmod) {
       items.push({ label: 'Change permissions…', onSelect: () => chmodEntry(entry) });
@@ -572,6 +576,11 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
             .catch((cause: Error) => setError(cause.message)),
       });
     }
+    items.push({
+      label: 'Check size',
+      onSelect: () =>
+        setSizing({ ...entry, measure: () => window.ns3h.transfer.localMeasure(entry.path) }),
+    });
     items.push({ label: 'Rename…', onSelect: () => renameLocal(entry) });
     items.push({ label: 'Delete…', danger: true, onSelect: () => deleteLocal(entry) });
     items.push({
@@ -898,6 +907,7 @@ export function TransferPane({ tab }: { tab: TransferTab }): JSX.Element {
 
       {menu && <FileMenu menu={menu} onDismiss={() => setMenu(null)} />}
       {dialog && <FileDialog dialog={dialog} onClose={() => setDialog(null)} />}
+      {sizing && <SizeDialog dialog={sizing} onClose={() => setSizing(null)} />}
 
       {transfers.length > 0 && (
         <div className={styles.transfers}>

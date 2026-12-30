@@ -12,6 +12,7 @@ import {
 } from './algorithms.js';
 import { classifySshError, explainNetworkError, explainSftpRefusal } from './errors.js';
 import { identifyHostKey, type HostKeyIdentity } from './fingerprint.js';
+import { startKeepalive } from './keepalive.js';
 import { collectRemoteOffer, describeRemoteOffer, type RemoteOffer } from './handshakeLog.js';
 
 class AgentMissing extends Error {}
@@ -35,9 +36,6 @@ export function agentSocket(): string | null {
   return null;
 }
 
-/** §3.7 — SSH keepalive. */
-const KEEPALIVE_INTERVAL_MS = 30_000;
-const KEEPALIVE_COUNT_MAX = 3;
 const HANDSHAKE_TIMEOUT_MS = 20_000;
 const MAX_AUTH_ATTEMPTS = 3;
 
@@ -88,6 +86,12 @@ export class SshConnection {
   private rows = 24;
   /** The connection to the jump host, when there is one; see `SshTarget.via`. */
   private jump: SshConnection | null = null;
+  /** Files moving over this connection right now. */
+  private transfers = 0;
+  /** Set when the shell closed under a transfer: what to do once the last one is done. */
+  private afterTransfers: (() => void) | null = null;
+  /** Why the connection went, once it has. */
+  private dropped: string | null = null;
 
   constructor(
     private readonly target: SshTarget,
@@ -234,6 +238,33 @@ export class SshConnection {
   }
 
   /**
+   * Runs a file transfer, during which the connection is held open: the keepalive is more
+   * patient, and a shell the device closes for being idle (`exec-timeout`, `TMOUT`) does
+   * not take the transfer down with it.
+   */
+  async whileTransferring<T>(run: () => Promise<T>): Promise<T> {
+    this.transfers += 1;
+    try {
+      return await run();
+    } catch (error) {
+      // ssh2 reports a drop as "No response from server"; say what actually happened.
+      if (this.dropped && !this.disposed) {
+        throw new Error(
+          `The connection to ${this.target.address} was lost during the transfer: ${this.dropped}`,
+        );
+      }
+      throw error;
+    } finally {
+      this.transfers -= 1;
+      if (this.transfers === 0) {
+        const finish = this.afterTransfers;
+        this.afterTransfers = null;
+        finish?.();
+      }
+    }
+  }
+
+  /**
    * A break, for a console server that passes it on to the serial port it fronts.
    * Ordinary SSH servers ignore the request, which is harmless.
    */
@@ -371,8 +402,8 @@ export class SshConnection {
       // §3.3 — required: many network devices and TACACS+ deployments use this
       // rather than plain `password`.
       tryKeyboard: true,
-      keepaliveInterval: KEEPALIVE_INTERVAL_MS,
-      keepaliveCountMax: KEEPALIVE_COUNT_MAX,
+      // NS3H runs its own; see `startKeepalive`.
+      keepaliveInterval: 0,
       algorithms: {
         kex: algorithms.kex as never,
         serverHostKey: algorithms.serverHostKey as never,
@@ -507,6 +538,10 @@ export class SshConnection {
 
       client.on('ready', () => {
         pauseTimeout();
+        startKeepalive(client, () => this.transfers > 0);
+        // Without this the OS holds small packets back to batch them, which costs ~40 ms on
+        // every request to a server — each folder listing is four of them.
+        client.setNoDelay(true);
         if (this.options.shell === false) {
           if (this.negotiation) this.callbacks.onConnected(this.negotiation);
           finish({ kind: 'ready' });
@@ -527,8 +562,20 @@ export class SshConnection {
             stream.on('data', (chunk: Buffer) => this.callbacks.onData(chunk));
             stream.stderr.on('data', (chunk: Buffer) => this.callbacks.onData(chunk));
             stream.on('close', () => {
-              this.callbacks.onClosed('The device closed the session.');
-              client.end();
+              const finishSession = () => {
+                this.callbacks.onClosed('The device closed the session.');
+                client.end();
+              };
+              if (this.transfers === 0 || this.disposed || this.dropped) {
+                finishSession();
+                return;
+              }
+              this.stream = null;
+              this.afterTransfers = finishSession;
+              this.callbacks.onNotice(
+                'warn',
+                'The device closed the shell. The connection stays open until the file transfer finishes.',
+              );
             });
             if (this.negotiation) this.callbacks.onConnected(this.negotiation);
             finish({ kind: 'ready' });
@@ -537,6 +584,7 @@ export class SshConnection {
       });
 
       client.on('error', (error) => {
+        if (settled) this.dropped ??= error.message;
         finish({
           kind: 'failed',
           failure: classifySshError(error, handshakeCompleted),
@@ -549,6 +597,7 @@ export class SshConnection {
         // A shell session hears about a drop through its stream. A transfer-only
         // connection has no stream, so the client's own close is the only signal.
         if (settled) {
+          this.dropped ??= 'the device closed it.';
           if (this.options.shell === false && !this.disposed) {
             this.callbacks.onClosed('The connection closed.');
           }
@@ -565,12 +614,21 @@ export class SshConnection {
         });
       });
 
+      let acceptedKey: Buffer | null = null;
+
       resumeTimeout();
       client.connect({
         ...config,
         readyTimeout: 0,
         debug: (line: string) => collectRemoteOffer(offer, line),
         hostVerifier: (keyBlob: Buffer, callback: (ok: boolean) => void) => {
+          // Servers renegotiate keys on long connections — OpenSSH after 64 GB with AES,
+          // others after 1 GB or an hour — and ssh2 asks about the host key again each
+          // time. That has to be answered on the spot: ssh2 mishandles a deferred answer
+          // during a renegotiation and corrupts the connection mid-transfer. The key was
+          // already accepted, so it only has to be the same one.
+          if (acceptedKey) return acceptedKey.equals(keyBlob);
+          const offeredKey = Buffer.from(keyBlob);
           const identity = identifyHostKey(keyBlob);
           this.negotiation = {
             ...(this.negotiation ?? {
@@ -589,8 +647,10 @@ export class SshConnection {
             if (!accepted) {
               finish({ kind: 'aborted', detail: 'Host key rejected — connection aborted.' });
             }
+            if (accepted) acceptedKey = offeredKey;
             callback(accepted);
           });
+          return undefined; // answered through the callback
         },
       } as ConnectConfig);
     });

@@ -15,6 +15,7 @@ import type {
   LocalEntry,
   RemoteCapabilities,
   RemoteEntry,
+  SizeReport,
   TransferEvent,
 } from './transfer.js';
 import type {
@@ -123,6 +124,10 @@ export interface Ns3hApi {
     /** Moves the file or folder to the system's Trash / Recycle Bin. */
     localDelete(path: string): Promise<void>;
     localMkdir(parent: string, name: string): Promise<void>;
+    /** One count runs at a time per window; starting another stops the last. */
+    localMeasure(path: string): Promise<SizeReport>;
+    remoteMeasure(connectionId: string, path: string, directory: boolean): Promise<SizeReport>;
+    cancelMeasure(): Promise<void>;
     /** Opens a local file with its default application. */
     localOpen(path: string): Promise<void>;
     download(connectionId: string, remotePath: string, localDirectory: string): Promise<string>;
